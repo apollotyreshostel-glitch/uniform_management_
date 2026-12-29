@@ -94,35 +94,91 @@ export async function getBootstrapState(_req, res, next) {
 }
 
 /**
- * Replaces MongoDB collections with the latest frontend v2 state snapshot.
- * Keeps passwords hashed when creating/updating users.
+ * Safe non-destructive bulkWrite upsert helper.
+ * NEVER runs deleteMany({}) across an entire collection!
+ * Records are only removed when their IDs are explicitly supplied in `deletedIds`.
+ */
+async function safeUpsertByKey(Model, items, keyField, explicitDeletedIds = []) {
+  if (Array.isArray(explicitDeletedIds) && explicitDeletedIds.length > 0) {
+    await Model.deleteMany({ [keyField]: { $in: explicitDeletedIds } });
+  }
+  if (!Array.isArray(items) || items.length === 0) return;
+
+  const ops = items
+    .filter((doc) => doc && doc[keyField] !== undefined && doc[keyField] !== null)
+    .map((doc) => {
+      // Strip Mongoose timestamps so update creates fresh updatedAt cleanly
+      const { createdAt: _c, updatedAt: _u, _id, ...cleanDoc } = doc;
+      return {
+        updateOne: {
+          filter: { [keyField]: cleanDoc[keyField] },
+          update: { $set: cleanDoc },
+          upsert: true,
+        },
+      };
+    });
+
+  if (ops.length > 0) {
+    await Model.bulkWrite(ops, { ordered: false });
+  }
+}
+
+async function safeUpsertStockOpenings(items = []) {
+  if (!Array.isArray(items) || items.length === 0) return;
+  const ops = items
+    .filter((doc) => doc && doc.uniformTypeId && doc.sizeId)
+    .map((doc) => {
+      const { createdAt: _c, updatedAt: _u, _id, ...cleanDoc } = doc;
+      return {
+        updateOne: {
+          filter: { uniformTypeId: cleanDoc.uniformTypeId, sizeId: cleanDoc.sizeId },
+          update: { $set: cleanDoc },
+          upsert: true,
+        },
+      };
+    });
+    if (ops.length > 0) {
+      await StockOpening.bulkWrite(ops, { ordered: false });
+    }
+}
+
+/**
+ * Non-destructive state sync using atomic per-document upserts.
+ * Prevents stale/empty browser tabs from EVER wiping MongoDB records.
  */
 export async function syncFullState(req, res, next) {
   try {
     const payload = req.body;
-    if (!payload || typeof payload !== 'object' || !Array.isArray(payload.categories)) {
+    if (!payload || typeof payload !== 'object' || !Array.isArray(payload.users)) {
       return res.status(400).json({ status: 'error', message: 'Invalid state payload.' });
     }
 
-    // Preserve existing password hashes for users whose password wasn't changed
+    const deletedIds = payload.deletedIds || {};
+
+    // Preserve existing password hashes for users whose password wasn't explicitly changed
     const existingUsers = await User.find({}).select('id passwordHash').lean();
     const existingHashMap = new Map(existingUsers.map((u) => [u.id, u.passwordHash]));
 
-    const upsertCollection = async (Model, items = []) => {
-      await Model.deleteMany({});
-      if (Array.isArray(items) && items.length > 0) {
-        await Model.insertMany(items, { ordered: false });
-      }
-    };
-
     const userDocs = [];
     for (const u of payload.users || []) {
-      const hash = u.password
-        ? await bcrypt.hash(String(u.password), 10)
-        : existingHashMap.get(u.id) || (await bcrypt.hash('Password@123', 10));
-      const { password: _pw, ...rest } = u;
+      const { password, passwordHash: _ignoredHash, ...rest } = u;
+      let hash = existingHashMap.get(u.id);
+      if (password) {
+        hash = await bcrypt.hash(String(password), 10);
+      } else if (!hash) {
+        // Skip creating orphan user with unknown password rather than inventing a weak password
+        continue;
+      }
       userDocs.push({ ...rest, passwordHash: hash });
     }
+
+    // Never allow deleting Super Admin via sync
+    const safeDeletedUsers = (deletedIds.users || []).filter(
+      (id) => id !== 'usr_superadmin'
+    );
+    const safeDeletedRoles = (deletedIds.roles || []).filter(
+      (id) => id !== 'role_super_admin'
+    );
 
     const mappingDocs = Object.entries(payload.categoryUniformMap || {}).map(
       ([categoryId, assignments]) => ({
@@ -131,29 +187,44 @@ export async function syncFullState(req, res, next) {
       })
     );
 
-    const settingsUpdate = {
-      key: 'default',
-      ...(payload.settings || {}),
-      activeUserId: payload.activeUserId || 'usr_superadmin',
-    };
+    const tasks = [
+      safeUpsertByKey(Role, payload.roles || [], 'id', safeDeletedRoles),
+      safeUpsertByKey(User, userDocs, 'id', safeDeletedUsers),
+      safeUpsertByKey(Category, payload.categories || [], 'id', deletedIds.categories || []),
+      safeUpsertByKey(Size, payload.sizes || [], 'id', deletedIds.sizes || []),
+      safeUpsertByKey(CommonItem, payload.commonItems || [], 'id', deletedIds.commonItems || []),
+      safeUpsertByKey(UniformType, payload.uniformTypes || [], 'id', deletedIds.uniformTypes || []),
+      safeUpsertByKey(
+        CategoryUniformMap,
+        mappingDocs,
+        'categoryId',
+        deletedIds.categories || []
+      ),
+      safeUpsertStockOpenings(payload.stockOpening || []),
+      safeUpsertByKey(StockArrival, payload.stockArrivals || [], 'id', deletedIds.stockArrivals || []),
+      safeUpsertByKey(ManualStockEdit, payload.manualStockEdits || [], 'id', []),
+      safeUpsertByKey(Issue, payload.issues || [], 'id', deletedIds.issues || []),
+      safeUpsertByKey(PlanningScenario, payload.planningScenarios || [], 'id', deletedIds.planningScenarios || []),
+      safeUpsertByKey(Note, payload.notes || [], 'id', deletedIds.notes || []),
+      safeUpsertByKey(ActivityLog, (payload.activityLogs || []).slice(0, 250), 'id', []),
+    ];
 
-    await Promise.all([
-      AppSetting.findOneAndUpdate({ key: 'default' }, settingsUpdate, { upsert: true, new: true }),
-      upsertCollection(Role, payload.roles || []),
-      upsertCollection(User, userDocs),
-      upsertCollection(Category, payload.categories || []),
-      upsertCollection(Size, payload.sizes || []),
-      upsertCollection(CommonItem, payload.commonItems || []),
-      upsertCollection(UniformType, payload.uniformTypes || []),
-      upsertCollection(CategoryUniformMap, mappingDocs),
-      upsertCollection(StockOpening, payload.stockOpening || []),
-      upsertCollection(StockArrival, payload.stockArrivals || []),
-      upsertCollection(ManualStockEdit, payload.manualStockEdits || []),
-      upsertCollection(Issue, payload.issues || []),
-      upsertCollection(PlanningScenario, payload.planningScenarios || []),
-      upsertCollection(Note, payload.notes || []),
-      upsertCollection(ActivityLog, (payload.activityLogs || []).slice(0, 250)),
-    ]);
+    if (payload.settings && typeof payload.settings === 'object') {
+      const settingsUpdate = {
+        key: 'default',
+        ...payload.settings,
+        activeUserId: payload.activeUserId || 'usr_superadmin',
+      };
+      tasks.push(
+        AppSetting.findOneAndUpdate(
+          { key: 'default' },
+          { $set: settingsUpdate },
+          { upsert: true, new: true }
+        )
+      );
+    }
+
+    await Promise.all(tasks);
 
     return res.json({ status: 'ok', syncedAt: new Date().toISOString() });
   } catch (err) {

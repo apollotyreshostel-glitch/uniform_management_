@@ -22,6 +22,8 @@ import {
   Clock,
   UserCheck,
   LogOut,
+  Database,
+  RefreshCw,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { isOverdue } from '../utils/formatters';
@@ -48,6 +50,9 @@ export function AppLayout({ children }) {
     toggleSidebar,
     switchActiveUser,
     logout,
+    syncStatus,
+    lastSyncError,
+    retrySync,
   } = useApp();
 
   const [mobileOpen, setMobileOpen] = useState(false);
@@ -225,6 +230,43 @@ export function AppLayout({ children }) {
           </div>
 
           <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
+            {/* Live MongoDB Sync Status indicator */}
+            <button
+              type="button"
+              onClick={retrySync}
+              title={
+                syncStatus === 'synced'
+                  ? 'Connected & synced with MongoDB Atlas (click to re-sync)'
+                  : syncStatus === 'syncing' || syncStatus === 'connecting'
+                  ? 'Syncing with MongoDB...'
+                  : `${lastSyncError || 'Backend offline'} — Click to retry sync`
+              }
+              className={`hidden md:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-[11px] font-semibold transition ${
+                syncStatus === 'synced'
+                  ? 'border-emerald-200 dark:border-emerald-800/50 bg-emerald-50/70 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-300'
+                  : syncStatus === 'syncing' || syncStatus === 'connecting'
+                  ? 'border-brand-200 dark:border-brand-800/50 bg-brand-50/70 dark:bg-brand-900/30 text-brand-700 dark:text-brand-300'
+                  : 'border-amber-300 dark:border-amber-800/60 bg-amber-50 dark:bg-amber-950/30 text-amber-800 dark:text-amber-300 hover:bg-amber-100'
+              }`}
+            >
+              {syncStatus === 'syncing' || syncStatus === 'connecting' ? (
+                <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Database className="w-3.5 h-3.5" />
+              )}
+              <span>
+                {syncStatus === 'synced'
+                  ? 'DB Synced'
+                  : syncStatus === 'syncing'
+                  ? 'Syncing...'
+                  : syncStatus === 'connecting'
+                  ? 'Connecting...'
+                  : syncStatus === 'error'
+                  ? 'Sync Failed · Retry'
+                  : 'Offline · Local'}
+              </span>
+            </button>
+
             {/* Dark/Light toggle */}
             <button
               type="button"

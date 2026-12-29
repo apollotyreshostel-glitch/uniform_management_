@@ -57,6 +57,7 @@ export async function getDynamicManifest(_req, res) {
   res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
   res.setHeader('Cache-Control', 'no-cache');
   return res.json({
+    id: '/',
     name: siteName,
     short_name: appName.slice(0, 20),
     description: appSubtitle,

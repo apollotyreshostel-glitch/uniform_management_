@@ -1,5 +1,6 @@
 {
-  "name": "UniformVault — Uniform Store Management",
+  "id": "/",
+  "name": "UniformVault — Store Management System",
   "short_name": "UniformVault",
   "description": "Enterprise Uniform Store Management System",
   "start_url": "/",

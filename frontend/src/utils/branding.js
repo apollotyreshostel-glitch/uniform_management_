@@ -1,4 +1,4 @@
-// Applies Super Admin branding (Site Name, Favicon, App Icon, Theme Color, Dynamic PWA Manifest)
+// Applies Super Admin branding (Site Name, Favicon, App Icon, Theme Color, Same-Origin PWA Manifest)
 
 import { API_BASE_URL } from '../services/apiService';
 
@@ -22,6 +22,16 @@ function upsertMeta(name, content) {
     document.head.appendChild(el);
   }
   el.setAttribute('content', content);
+}
+
+function isSameOriginApi() {
+  if (!API_BASE_URL) return false;
+  try {
+    const apiOrigin = new URL(API_BASE_URL, window.location.origin).origin;
+    return apiOrigin === window.location.origin;
+  } catch {
+    return false;
+  }
 }
 
 export function applyBranding(settings = {}) {
@@ -62,33 +72,45 @@ export function applyBranding(settings = {}) {
   const appleLink = upsertLink('link[rel="apple-touch-icon"]', { rel: 'apple-touch-icon' });
   appleLink.setAttribute('href', effectiveAppIcon);
 
-  // 5. Dynamic Web App Manifest for Chrome "Install App"
+  // 5. Same-Origin Web App Manifest (prevents Chrome start_url & scope cross-origin warnings)
   const manifestLink = document.getElementById('app-manifest-link');
   if (!manifestLink) return;
 
-  // Use server-side dynamic manifest when running against live API without inline data URL icon
-  if (API_BASE_URL && !appIconUrl?.startsWith('data:')) {
+  // Use server-side dynamic manifest ONLY when API is same-origin (e.g., single-service Render deploy)
+  if (isSameOriginApi() && !appIconUrl?.startsWith('data:')) {
     manifestLink.setAttribute('href', `${API_BASE_URL}/manifest.webmanifest`);
     return;
   }
 
+  // When frontend is hosted separately (e.g. Vercel + Render API), keep manifest same-origin
+  // so start_url and scope strictly match window.location.origin with zero warnings.
+  const hasCustomBranding = Boolean(
+    siteName || appIconUrl || (primaryColor && primaryColor.toLowerCase() !== '#7c3aed')
+  );
+  if (!hasCustomBranding) {
+    manifestLink.setAttribute('href', '/manifest.webmanifest');
+    return;
+  }
+
   try {
+    const origin = window.location.origin;
     const manifestIcons = appIconUrl
       ? [
-          { src: appIconUrl, sizes: '192x192', purpose: 'any maskable' },
-          { src: appIconUrl, sizes: '512x512', purpose: 'any maskable' },
+          { src: appIconUrl, sizes: '192x192', purpose: 'any' },
+          { src: appIconUrl, sizes: '512x512', purpose: 'any' },
         ]
       : [
-          { src: `${window.location.origin}/icon-192.png`, sizes: '192x192', type: 'image/png', purpose: 'any maskable' },
-          { src: `${window.location.origin}/icon-512.png`, sizes: '512x512', type: 'image/png', purpose: 'any maskable' },
+          { src: `${origin}/icon-192.png`, sizes: '192x192', type: 'image/png', purpose: 'any maskable' },
+          { src: `${origin}/icon-512.png`, sizes: '512x512', type: 'image/png', purpose: 'any maskable' },
         ];
 
     const manifest = {
+      id: `${origin}/`,
       name: siteName?.trim() || `${appName} — ${appSubtitle}`,
       short_name: appName.slice(0, 20),
       description: appSubtitle,
-      start_url: `${window.location.origin}/`,
-      scope: `${window.location.origin}/`,
+      start_url: `${origin}/`,
+      scope: `${origin}/`,
       display: 'standalone',
       orientation: 'any',
       background_color: darkMode ? '#0e0c18' : '#f7f6fb',
@@ -102,5 +124,6 @@ export function applyBranding(settings = {}) {
     manifestLink.setAttribute('href', currentManifestBlobUrl);
   } catch (err) {
     console.warn('Could not update dynamic manifest:', err);
+    manifestLink.setAttribute('href', '/manifest.webmanifest');
   }
 }

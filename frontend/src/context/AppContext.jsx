@@ -20,6 +20,8 @@ export function AppProvider({ children }) {
   const [state, setState] = useState(() => loadState());
   const [toasts, setToasts] = useState([]);
   const [dbStatus, setDbStatus] = useState(IS_API_CONFIGURED ? 'connecting' : 'local');
+  const [syncStatus, setSyncStatus] = useState(IS_API_CONFIGURED ? 'connecting' : 'local'); // connecting | synced | syncing | error | offline
+  const [lastSyncError, setLastSyncError] = useState('');
   const [sessionUserId, setSessionUserId] = useState(() => {
     try {
       return window.localStorage.getItem(SESSION_KEY) || '';
@@ -31,6 +33,21 @@ export function AppProvider({ children }) {
   const hydratedFromApiRef = useRef(false);
   const skipNextSyncRef = useRef(false);
   const syncTimerRef = useRef(null);
+  const latestStateRef = useRef(state);
+  const pendingDeletesRef = useRef({});
+  const syncErrorToastShownRef = useRef(false);
+
+  useEffect(() => {
+    latestStateRef.current = state;
+  }, [state]);
+
+  const queueDelete = useCallback((collection, id) => {
+    if (!id) return;
+    const prev = pendingDeletesRef.current[collection] || [];
+    if (!prev.includes(id)) {
+      pendingDeletesRef.current[collection] = [...prev, id];
+    }
+  }, []);
 
   // Capture Chrome PWA install prompt so users can install the app directly
   useEffect(() => {
@@ -60,41 +77,94 @@ export function AppProvider({ children }) {
     return false;
   }, [installPromptEvent]);
 
+  // Safe non-destructive sync helper (pushes only upserts + explicit deletedIds)
+  const pushSyncToBackend = useCallback(async (snapshot) => {
+    if (!IS_API_CONFIGURED) return false;
+    const deletesSnapshot = { ...pendingDeletesRef.current };
+    setSyncStatus('syncing');
+    try {
+      await apiService.syncState({ ...snapshot, deletedIds: deletesSnapshot });
+      // Clear only the deletedIds that were successfully acknowledged
+      Object.entries(deletesSnapshot).forEach(([col, ids]) => {
+        const remaining = (pendingDeletesRef.current[col] || []).filter(
+          (id) => !(ids || []).includes(id)
+        );
+        if (remaining.length) pendingDeletesRef.current[col] = remaining;
+        else delete pendingDeletesRef.current[col];
+      });
+      setDbStatus('connected');
+      setSyncStatus('synced');
+      setLastSyncError('');
+      syncErrorToastShownRef.current = false;
+      return true;
+    } catch (err) {
+      const msg = err?.message || 'Backend unreachable';
+      setSyncStatus('error');
+      setLastSyncError(msg);
+      console.warn('[Sync] MongoDB sync failed (kept safely in localStorage):', msg);
+      if (!syncErrorToastShownRef.current) {
+        syncErrorToastShownRef.current = true;
+        setToasts((prev) => [
+          ...prev,
+          {
+            id: generateId('toast'),
+            type: 'error',
+            message: `Database sync failed (${msg}). Changes are saved locally on this device — retry when server is online.`,
+          },
+        ]);
+      }
+      return false;
+    }
+  }, []);
+
+  const hydrateFromBackend = useCallback(async () => {
+    if (!IS_API_CONFIGURED) return false;
+    setDbStatus('connecting');
+    setSyncStatus('connecting');
+    try {
+      const res = await apiService.bootstrap();
+      if (res?.data && Array.isArray(res.data.users) && res.data.users.length > 0) {
+        skipNextSyncRef.current = true;
+        hydratedFromApiRef.current = true;
+        setState((prev) => ({
+          ...prev,
+          ...res.data,
+          settings: res.data.settings
+            ? { ...prev.settings, ...res.data.settings }
+            : prev.settings,
+        }));
+      } else {
+        hydratedFromApiRef.current = true;
+      }
+      setDbStatus('connected');
+      setSyncStatus('synced');
+      setLastSyncError('');
+      return true;
+    } catch (err) {
+      setDbStatus('local');
+      setSyncStatus('offline');
+      setLastSyncError(err?.message || 'Backend offline');
+      return false;
+    }
+  }, []);
+
+  const retrySync = useCallback(async () => {
+    if (!IS_API_CONFIGURED) return false;
+    // If we were never hydrated, hydrate first before pushing any local changes
+    if (!hydratedFromApiRef.current) {
+      const ok = await hydrateFromBackend();
+      return ok;
+    }
+    return pushSyncToBackend(latestStateRef.current);
+  }, [hydrateFromBackend, pushSyncToBackend]);
+
   // Hydrate from MongoDB backend on startup when VITE_API_BASE_URL is configured
   useEffect(() => {
     if (!IS_API_CONFIGURED) return;
-    let cancelled = false;
-    apiService
-      .bootstrap()
-      .then((res) => {
-        if (cancelled) return;
-        if (res?.data && Array.isArray(res.data.users) && res.data.users.length > 0) {
-          skipNextSyncRef.current = true;
-          hydratedFromApiRef.current = true;
-          setState((prev) => ({
-            ...prev,
-            ...res.data,
-            settings: res.data.settings
-              ? { ...prev.settings, ...res.data.settings }
-              : prev.settings,
-          }));
-          setDbStatus('connected');
-        } else {
-          hydratedFromApiRef.current = true;
-          setDbStatus('connected');
-        }
-      })
-      .catch(() => {
-        if (!cancelled) {
-          setDbStatus('local');
-        }
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
+    hydrateFromBackend();
+  }, [hydrateFromBackend]);
 
-  // Persist to localStorage immediately & debounce-sync to MongoDB when connected
+  // Persist to localStorage immediately & sync to MongoDB cleanly when hydrated
   useEffect(() => {
     saveState(state);
     if (!IS_API_CONFIGURED || !hydratedFromApiRef.current) return;
@@ -104,14 +174,12 @@ export function AppProvider({ children }) {
     }
     if (syncTimerRef.current) clearTimeout(syncTimerRef.current);
     syncTimerRef.current = setTimeout(() => {
-      apiService.syncState(state).catch((err) => {
-        console.warn('[Sync] Backend sync failed, kept locally:', err.message);
-      });
-    }, 600);
+      pushSyncToBackend(state);
+    }, 300);
     return () => {
       if (syncTimerRef.current) clearTimeout(syncTimerRef.current);
     };
-  }, [state]);
+  }, [state, pushSyncToBackend]);
 
   // Apply dynamic theme colors, dark mode, site name, favicon, app icon & PWA manifest globally
   useEffect(() => {
@@ -227,6 +295,8 @@ export function AppProvider({ children }) {
       // ignore storage errors
     }
     setSessionUserId('');
+    // Do NOT fire a full DB sync on logout so stale tabs never overwrite MongoDB
+    skipNextSyncRef.current = true;
     setState((prev) => ({
       ...prev,
       activityLogs: withLog(prev, 'Logout', 'Auth', `${departing} signed out`),
@@ -492,6 +562,7 @@ export function AppProvider({ children }) {
 
   const deleteIssue = useCallback(
     (issueId) => {
+      queueDelete('issues', issueId);
       setState((prev) => {
         const target = prev.issues.find((i) => i.id === issueId);
         if (!target) return prev;
@@ -668,6 +739,7 @@ export function AppProvider({ children }) {
 
   const deletePlanningScenario = useCallback(
     (scenarioId) => {
+      queueDelete('planningScenarios', scenarioId);
       setState((prev) => {
         const target = (prev.planningScenarios || []).find((p) => p.id === scenarioId);
         return {
@@ -735,6 +807,7 @@ export function AppProvider({ children }) {
 
   const deleteNote = useCallback(
     (noteId) => {
+      queueDelete('notes', noteId);
       setState((prev) => {
         const target = prev.notes.find((n) => n.id === noteId);
         return {
@@ -785,6 +858,7 @@ export function AppProvider({ children }) {
         notify('Cannot delete the currently active session user.', 'error');
         return;
       }
+      queueDelete('users', userId);
       setState((prev) => {
         const target = prev.users.find((u) => u.id === userId);
         return {
@@ -849,6 +923,7 @@ export function AppProvider({ children }) {
         notify(`Cannot delete role assigned to ${assignedCount} user(s).`, 'error');
         return;
       }
+      queueDelete('roles', roleId);
       setState((prev) => {
         const target = prev.roles.find((r) => r.id === roleId);
         return {
@@ -897,6 +972,7 @@ export function AppProvider({ children }) {
 
   const deleteCategory = useCallback(
     (catId) => {
+      queueDelete('categories', catId);
       setState((prev) => {
         const target = prev.categories.find((c) => c.id === catId);
         const nextMap = { ...prev.categoryUniformMap };
@@ -950,6 +1026,7 @@ export function AppProvider({ children }) {
         notify(`Cannot delete common item with ${linked} linked uniform type(s). Delete or reassign them first.`, 'error');
         return;
       }
+      queueDelete('commonItems', commonItemId);
       setState((prev) => {
         const target = prev.commonItems.find((c) => c.id === commonItemId);
         return {
@@ -998,6 +1075,7 @@ export function AppProvider({ children }) {
 
   const deleteUniformType = useCallback(
     (uniId) => {
+      queueDelete('uniformTypes', uniId);
       setState((prev) => {
         const target = prev.uniformTypes.find((u) => u.id === uniId);
         const nextMap = {};
@@ -1049,6 +1127,7 @@ export function AppProvider({ children }) {
 
   const deleteSize = useCallback(
     (sizeId) => {
+      queueDelete('sizes', sizeId);
       setState((prev) => {
         const target = prev.sizes.find((s) => s.id === sizeId);
         return {
@@ -1154,6 +1233,9 @@ export function AppProvider({ children }) {
   const value = {
     state,
     dbStatus,
+    syncStatus,
+    lastSyncError,
+    retrySync,
     isAuthenticated,
     login,
     logout,
