@@ -180,6 +180,24 @@ export async function syncFullState(req, res, next) {
       (id) => id !== 'role_super_admin'
     );
 
+    // Permanently enforce full permissions on Super Admin role during every sync
+    const full = { view: true, create: true, edit: true, delete: true, export: true };
+    const lockedSuperAdminPerms = {
+      dashboard: { ...full },
+      uniformDashboard: { ...full },
+      issue: { ...full },
+      reports: { ...full },
+      stock: { ...full },
+      plans: { ...full },
+      notes: { ...full },
+      admin: { ...full },
+    };
+    const safeRoles = (payload.roles || []).map((r) =>
+      r?.id === 'role_super_admin'
+        ? { ...r, name: 'Super Admin', system: true, permissions: lockedSuperAdminPerms }
+        : r
+    );
+
     const mappingDocs = Object.entries(payload.categoryUniformMap || {}).map(
       ([categoryId, assignments]) => ({
         categoryId,
@@ -188,7 +206,7 @@ export async function syncFullState(req, res, next) {
     );
 
     const tasks = [
-      safeUpsertByKey(Role, payload.roles || [], 'id', safeDeletedRoles),
+      safeUpsertByKey(Role, safeRoles, 'id', safeDeletedRoles),
       safeUpsertByKey(User, userDocs, 'id', safeDeletedUsers),
       safeUpsertByKey(Category, payload.categories || [], 'id', deletedIds.categories || []),
       safeUpsertByKey(Size, payload.sizes || [], 'id', deletedIds.sizes || []),

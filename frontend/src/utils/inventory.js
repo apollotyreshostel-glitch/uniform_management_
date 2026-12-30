@@ -165,10 +165,28 @@ export const MODULE_KEYS = [
 
 export const PERMISSION_ACTIONS = ['view', 'create', 'edit', 'delete', 'export'];
 
+export const SUPER_ADMIN_ROLE_ID = 'role_super_admin';
+
+export function buildFullPermissions() {
+  const perms = {};
+  MODULE_KEYS.forEach((m) => {
+    perms[m.id] = { view: true, create: true, edit: true, delete: true, export: true };
+  });
+  return perms;
+}
+
+export function isSuperAdminRole(roleOrId) {
+  const id = typeof roleOrId === 'string' ? roleOrId : roleOrId?.id;
+  return id === SUPER_ADMIN_ROLE_ID;
+}
+
 export function hasPermission(user, roles, moduleKey, action = 'view') {
   if (!user) return false;
+  // Super Admin is permanently locked to full access across all modules
+  if (user.roleId === SUPER_ADMIN_ROLE_ID || user.id === 'usr_superadmin') return true;
   const role = roles.find((r) => r.id === user.roleId);
   if (!role) return false;
+  if (role.id === SUPER_ADMIN_ROLE_ID) return true;
   // Fallback for migrated roles that haven't explicitly toggled uniformDashboard yet
   if (moduleKey === 'uniformDashboard' && !role.permissions?.uniformDashboard) {
     return Boolean(role.permissions?.dashboard?.[action]);

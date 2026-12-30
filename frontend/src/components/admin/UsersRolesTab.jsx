@@ -1,8 +1,8 @@
 import React, { useState } from 'react';
-import { Plus, Edit3, Trash2, KeyRound, Shield, UserCheck, UserX } from 'lucide-react';
+import { Plus, Edit3, Trash2, KeyRound, Shield, UserCheck, UserX, Lock } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { Badge, Modal, ConfirmDialog } from '../ui/Primitives';
-import { MODULE_KEYS, PERMISSION_ACTIONS } from '../../utils/inventory';
+import { MODULE_KEYS, PERMISSION_ACTIONS, isSuperAdminRole } from '../../utils/inventory';
 import { formatDateTime } from '../../utils/formatters';
 
 export function UsersTab({ canCreate, canEdit, canDelete }) {
@@ -85,14 +85,16 @@ export function UsersTab({ canCreate, canEdit, canDelete }) {
                   <div className="inline-flex items-center gap-1">
                     {canEdit && (
                       <>
-                        <button
-                          type="button"
-                          onClick={() => saveUser({ ...u, active: !u.active })}
-                          title={u.active ? 'Deactivate user' : 'Activate user'}
-                          className="p-1.5 rounded-lg text-slate-400 hover:text-amber-600 hover:bg-amber-50 dark:hover:bg-amber-950/30"
-                        >
-                          {u.active ? <UserX className="w-3.5 h-3.5" /> : <UserCheck className="w-3.5 h-3.5" />}
-                        </button>
+                        {u.id !== 'usr_superadmin' && u.username !== 'superadmin' && (
+                          <button
+                            type="button"
+                            onClick={() => saveUser({ ...u, active: !u.active })}
+                            title={u.active ? 'Deactivate user' : 'Activate user'}
+                            className="p-1.5 rounded-lg text-slate-400 hover:text-amber-600 hover:bg-amber-50 dark:hover:bg-amber-950/30"
+                          >
+                            {u.active ? <UserX className="w-3.5 h-3.5" /> : <UserCheck className="w-3.5 h-3.5" />}
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => {
@@ -253,9 +255,10 @@ export function RolesTab({ canCreate, canEdit, canDelete }) {
   const [roleForm, setRoleForm] = useState({ name: '', description: '' });
 
   const selectedRole = state.roles.find((r) => r.id === selectedRoleId) || state.roles[0];
+  const isLockedRole = isSuperAdminRole(selectedRole);
 
   const togglePerm = (moduleKey, action) => {
-    if (!canEdit || !selectedRole) return;
+    if (!canEdit || !selectedRole || isLockedRole) return;
     const nextVal = !selectedRole.permissions?.[moduleKey]?.[action];
     const nextPerms = {
       ...selectedRole.permissions,
@@ -332,13 +335,22 @@ export function RolesTab({ canCreate, canEdit, canDelete }) {
 
       {/* Permissions Matrix */}
       <div className="surface-card overflow-hidden lg:col-span-8">
-        <div className="px-5 py-4 border-b border-slate-100 dark:border-[#26213c]">
-          <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-            Permission Matrix: {selectedRole?.name}
-          </h3>
-          <p className="text-xs text-slate-500">
-            Changes immediately control sidebar navigation and action buttons. Switch user in top-right menu to test.
-          </p>
+        <div className="px-5 py-4 border-b border-slate-100 dark:border-[#26213c] flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+              Permission Matrix: {selectedRole?.name}
+              {isLockedRole && (
+                <Badge variant="brand">
+                  <Lock className="w-3 h-3" /> Locked · Full Access
+                </Badge>
+              )}
+            </h3>
+            <p className="text-xs text-slate-500 mt-0.5">
+              {isLockedRole
+                ? 'Super Admin permissions are permanently locked so the admin account can never be locked out.'
+                : 'Changes immediately control sidebar navigation and action buttons.'}
+            </p>
+          </div>
         </div>
         <div className="overflow-x-auto">
           <table className="w-full text-xs">
@@ -357,15 +369,19 @@ export function RolesTab({ canCreate, canEdit, canDelete }) {
                 <tr key={m.id} className="hover:bg-slate-50/70 dark:hover:bg-[#1e1a30]/50">
                   <td className="px-5 py-3 font-semibold text-slate-800 dark:text-slate-100">{m.label}</td>
                   {PERMISSION_ACTIONS.map((act) => {
-                    const checked = Boolean(selectedRole?.permissions?.[m.id]?.[act]);
+                    const checked = isLockedRole
+                      ? true
+                      : Boolean(selectedRole?.permissions?.[m.id]?.[act]);
                     return (
                       <td key={act} className="px-4 py-3 text-center">
                         <input
                           type="checkbox"
-                          disabled={!canEdit}
+                          disabled={!canEdit || isLockedRole}
                           checked={checked}
                           onChange={() => togglePerm(m.id, act)}
-                          className="w-4 h-4 rounded border-slate-300 text-brand-700 focus:ring-brand-500 cursor-pointer"
+                          className={`w-4 h-4 rounded border-slate-300 text-brand-700 focus:ring-brand-500 ${
+                            isLockedRole ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'
+                          }`}
                         />
                       </td>
                     );

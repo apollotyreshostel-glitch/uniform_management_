@@ -6,6 +6,8 @@ import {
   hasPermission,
   normalizeCategoryAssignments,
   stockSkuKey,
+  isSuperAdminRole,
+  buildFullPermissions,
 } from '../utils/inventory';
 import { applyThemeColors } from '../utils/theme';
 import { applyBranding } from '../utils/branding';
@@ -126,9 +128,13 @@ export function AppProvider({ children }) {
       if (res?.data && Array.isArray(res.data.users) && res.data.users.length > 0) {
         skipNextSyncRef.current = true;
         hydratedFromApiRef.current = true;
+        const lockedRoles = (res.data.roles || []).map((r) =>
+          isSuperAdminRole(r) ? { ...r, system: true, permissions: buildFullPermissions() } : r
+        );
         setState((prev) => ({
           ...prev,
           ...res.data,
+          roles: lockedRoles.length ? lockedRoles : prev.roles,
           settings: res.data.settings
             ? { ...prev.settings, ...res.data.settings }
             : prev.settings,
@@ -890,6 +896,10 @@ export function AppProvider({ children }) {
   // ---------------- ADMIN: ROLES ----------------
   const saveRole = useCallback(
     (role) => {
+      if (isSuperAdminRole(role)) {
+        notify('Super Admin permissions are permanently locked to full access.', 'info');
+        return;
+      }
       const isEdit = Boolean(role.id);
       setState((prev) => {
         const saved = {
@@ -918,6 +928,10 @@ export function AppProvider({ children }) {
 
   const deleteRole = useCallback(
     (roleId) => {
+      if (isSuperAdminRole(roleId)) {
+        notify('Super Admin role cannot be deleted.', 'error');
+        return;
+      }
       const assignedCount = state.users.filter((u) => u.roleId === roleId).length;
       if (assignedCount > 0) {
         notify(`Cannot delete role assigned to ${assignedCount} user(s).`, 'error');

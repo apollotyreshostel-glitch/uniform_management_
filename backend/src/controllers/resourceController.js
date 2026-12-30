@@ -72,7 +72,43 @@ export const uniformTypeCtrl = makeCrudController(UniformType, 'ut', { name: 1 }
 export const sizeCtrl = makeCrudController(Size, 'sz', { sortOrder: 1 });
 export const planCtrl = makeCrudController(PlanningScenario, 'plan', { updatedAt: -1 });
 export const noteCtrl = makeCrudController(Note, 'note', { createdAt: -1 });
-export const roleCtrl = makeCrudController(Role, 'role', { name: 1 });
+export const roleCtrl = {
+  ...makeCrudController(Role, 'role', { name: 1 }),
+  update: async (req, res, next) => {
+    if (req.params.id === 'role_super_admin') {
+      return res.status(403).json({
+        status: 'error',
+        message: 'Super Admin role permissions are permanently locked and cannot be modified.',
+      });
+    }
+    try {
+      const doc = await Role.findOneAndUpdate(
+        { id: req.params.id },
+        { ...req.body, id: req.params.id },
+        { new: true, runValidators: true }
+      );
+      if (!doc) return res.status(404).json({ status: 'error', message: 'Record not found' });
+      return res.json({ status: 'ok', data: doc.toJSON() });
+    } catch (err) {
+      return next(err);
+    }
+  },
+  remove: async (req, res, next) => {
+    if (req.params.id === 'role_super_admin') {
+      return res.status(403).json({
+        status: 'error',
+        message: 'Super Admin role cannot be deleted.',
+      });
+    }
+    try {
+      const deleted = await Role.findOneAndDelete({ id: req.params.id });
+      if (!deleted) return res.status(404).json({ status: 'error', message: 'Record not found' });
+      return res.json({ status: 'ok', deletedId: req.params.id });
+    } catch (err) {
+      return next(err);
+    }
+  },
+};
 export const arrivalCtrl = makeCrudController(StockArrival, 'arr', { date: -1 });
 export const manualEditCtrl = makeCrudController(ManualStockEdit, 'mse', { editedAt: -1 });
 export const issueCtrl = makeCrudController(Issue, 'iss', { issueDate: -1 });
