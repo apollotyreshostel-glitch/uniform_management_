@@ -44,6 +44,47 @@ function cleanArgb(hex, fallback = '6D28D9') {
   return `FF${clean}`;
 }
 
+function todayISO() {
+  return new Date().toISOString().slice(0, 10);
+}
+
+/**
+ * Parses Excel date cells, YYYY-MM-DD, DD-MM-YYYY, or DD/MM/YYYY.
+ * Blank returns { empty: true, value: defaultDate }.
+ * Invalid non-blank returns { empty: false, invalid: true, reason }.
+ */
+function parseOptionalDate(raw, defaultDate = todayISO()) {
+  if (raw instanceof Date && !Number.isNaN(raw.getTime())) {
+    return { empty: false, invalid: false, value: raw.toISOString().slice(0, 10) };
+  }
+  const s = cellToString(raw);
+  if (s === '') {
+    return { empty: true, invalid: false, value: defaultDate };
+  }
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) {
+    const dt = new Date(`${s}T00:00:00Z`);
+    if (!Number.isNaN(dt.getTime()) && dt.toISOString().slice(0, 10) === s) {
+      return { empty: false, invalid: false, value: s };
+    }
+    return { empty: false, invalid: true, reason: `Invalid Date "${s}". Use YYYY-MM-DD or DD-MM-YYYY.` };
+  }
+  const m = s.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{4})$/);
+  if (m) {
+    const [, dd, mm, yyyy] = m;
+    const iso = `${yyyy}-${mm.padStart(2, '0')}-${dd.padStart(2, '0')}`;
+    const dt = new Date(`${iso}T00:00:00Z`);
+    if (!Number.isNaN(dt.getTime()) && dt.toISOString().slice(0, 10) === iso) {
+      return { empty: false, invalid: false, value: iso };
+    }
+    return { empty: false, invalid: true, reason: `Invalid Date "${s}". Use YYYY-MM-DD or DD-MM-YYYY.` };
+  }
+  const parsed = new Date(s);
+  if (!Number.isNaN(parsed.getTime())) {
+    return { empty: false, invalid: false, value: parsed.toISOString().slice(0, 10) };
+  }
+  return { empty: false, invalid: true, reason: `Invalid Date "${s}". Use YYYY-MM-DD or DD-MM-YYYY.` };
+}
+
 function parseNonNegativeInt(raw) {
   const s = cellToString(raw);
   if (s === '') return { empty: true, value: null };
@@ -119,6 +160,7 @@ export const STOCK_UPDATE_HEADERS = [
   'Recent Stock Arrival',
   'Quantity To Add',
   'Replace With Total Stock',
+  'Date',
 ];
 
 export async function downloadStockUpdateTemplate(state, inventoryLedger = [], primaryHex = '#6d28d9') {
@@ -133,12 +175,12 @@ export async function downloadStockUpdateTemplate(state, inventoryLedger = [], p
   sheet.views = [{ state: 'frozen', ySplit: 1 }];
 
   // Column widths
-  const widths = [8, 22, 26, 12, 22, 20, 18, 24];
+  const widths = [8, 22, 26, 12, 22, 20, 18, 24, 16];
   widths.forEach((w, i) => {
     sheet.getColumn(i + 1).width = w;
   });
 
-  // Header row (cols 1-6 reference gray/violet, cols 7-8 editable highlights)
+  // Header row (cols 1-6 reference, cols 7-9 editable highlights)
   const hRow = sheet.getRow(1);
   hRow.height = 30;
   STOCK_UPDATE_HEADERS.forEach((label, i) => {
@@ -146,12 +188,13 @@ export async function downloadStockUpdateTemplate(state, inventoryLedger = [], p
     c.value = label;
     const isAddCol = i === 6;
     const isReplaceCol = i === 7;
+    const isDateCol = i === 8;
     c.font = { name: 'Calibri', size: 10.5, bold: true, color: { argb: 'FFFFFFFF' } };
     c.fill = {
       type: 'pattern',
       pattern: 'solid',
       fgColor: {
-        argb: isAddCol ? 'FF059669' : isReplaceCol ? 'FFD97706' : argbPrimary,
+        argb: isAddCol ? 'FF059669' : isReplaceCol ? 'FFD97706' : isDateCol ? 'FF0284C7' : argbPrimary,
       },
     };
     c.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
@@ -179,6 +222,7 @@ export async function downloadStockUpdateTemplate(state, inventoryLedger = [], p
       recentArrival,
       '', // Quantity To Add (editable)
       '', // Replace With Total Stock (editable)
+      '', // Date (optional, blank = today YYYY-MM-DD)
     ];
 
     values.forEach((val, cIdx) => {
@@ -201,6 +245,8 @@ export async function downloadStockUpdateTemplate(state, inventoryLedger = [], p
               ? 'FFECFDF5'
               : cIdx === 7
               ? 'FFFFFBEB'
+              : cIdx === 8
+              ? 'FFF0F9FF'
               : idx % 2 === 1
               ? 'FFF8FAFC'
               : 'FFFFFFFF',
@@ -216,8 +262,10 @@ export async function downloadStockUpdateTemplate(state, inventoryLedger = [], p
         left: { style: 'thin', color: { argb: 'FFE2E8F0' } },
         right: { style: 'thin', color: { argb: 'FFE2E8F0' } },
       };
-      if (isEditable) {
+      if (cIdx === 6 || cIdx === 7) {
         cell.numFmt = '0';
+      } else if (cIdx === 8) {
+        cell.numFmt = 'yyyy-mm-dd';
       }
     });
   });
@@ -234,6 +282,7 @@ export async function downloadStockUpdateTemplate(state, inventoryLedger = [], p
     ['Columns 1 to 6 (Reference)', 'Do NOT edit Common Uniform Item, Uniform Type, Size, Current Available Stock, or Recent Stock Arrival.'],
     ['Method 1 — Quantity To Add', 'Enter a whole number (≥ 0) to ADD to existing stock. Example: Existing 100 + Add 50 = 150.'],
     ['Method 2 — Replace With Total Stock', 'Enter a whole number (≥ 0) to REPLACE existing total stock. Example: Existing 100, Replace 180 = 180.'],
+    ['Date (Optional)', 'Use YYYY-MM-DD or DD-MM-YYYY (e.g. 2026-12-31). If left blank, today\'s date is used automatically.'],
     ['Leave Both Blank', 'Rows where both update columns are blank will remain UNCHANGED.'],
     ['Important Rules', 'Do NOT fill both "Quantity To Add" and "Replace With Total Stock" in the same row. Negative numbers & duplicate rows are rejected.'],
     ['Zero Stock Allowed', 'Entering 0 under "Replace With Total Stock" sets available stock to 0.'],
@@ -295,6 +344,7 @@ export async function parseStockUpdateExcel(file, state, inventoryLedger = []) {
     ['Replace With Total Stock', 'Replace Total Stock', 'Replace Stock', 'New Total Stock'],
     'Replace With Total Stock'
   );
+  const colDate = resolveCol(['Date', 'Update Date', 'Arrival Date'], 'Date', false);
 
   const commonByName = new Map(
     (state.commonItems || []).map((c) => [normalizeText(c.name), c])
@@ -318,6 +368,7 @@ export async function parseStockUpdateExcel(file, state, inventoryLedger = []) {
     const sizeLabel = cellToString(row.getCell(colSize).value);
     const addRaw = row.getCell(colAdd).value;
     const replaceRaw = row.getCell(colReplace).value;
+    const dateRaw = colDate ? row.getCell(colDate).value : '';
 
     // Skip fully blank rows
     if (!commonName && !uniformName && !sizeLabel && cellToString(addRaw) === '' && cellToString(replaceRaw) === '') {
@@ -412,6 +463,15 @@ export async function parseStockUpdateExcel(file, state, inventoryLedger = []) {
       continue;
     }
 
+    const parsedDate = parseOptionalDate(dateRaw);
+    if (parsedDate.invalid) {
+      errorRows.push({
+        rowNumber: rIdx,
+        reason: parsedDate.reason,
+      });
+      continue;
+    }
+
     const ledgerRow = ledgerByKey.get(skuKey);
     const existingStock = ledgerRow ? Number(ledgerRow.availableStock || 0) : 0;
     const isAdd = !parsedAdd.empty;
@@ -421,6 +481,7 @@ export async function parseStockUpdateExcel(file, state, inventoryLedger = []) {
     updateRows.push({
       rowNumber: rIdx,
       skuKey,
+      date: parsedDate.value,
       commonItemId: commonItem.id,
       commonItemName: commonItem.name,
       uniformTypeId: uniformType.id,
@@ -449,6 +510,7 @@ export async function parseStockUpdateExcel(file, state, inventoryLedger = []) {
 /* ========================================================================== */
 
 export const ISSUE_IMPORT_HEADERS = [
+  'Date',
   'Name',
   'ID',
   'Category',
@@ -466,7 +528,7 @@ export async function downloadIssueImportTemplate(state, primaryHex = '#6d28d9')
   const sheet = workbook.addWorksheet('Issue Import');
   sheet.views = [{ state: 'frozen', ySplit: 1 }];
 
-  const widths = [24, 16, 18, 18, 12, 12];
+  const widths = [15, 24, 16, 18, 18, 12, 12];
   widths.forEach((w, i) => {
     sheet.getColumn(i + 1).width = w;
   });
@@ -488,6 +550,7 @@ export async function downloadIssueImportTemplate(state, primaryHex = '#6d28d9')
   });
 
   // Build helpful realistic sample rows using live Admin configuration when available
+  const today = todayISO();
   const commonById = Object.fromEntries((state?.commonItems || []).map((c) => [c.id, c]));
   const uniById = Object.fromEntries((state?.uniformTypes || []).map((u) => [u.id, u]));
   const sizeById = Object.fromEntries((state?.sizes || []).map((s) => [s.id, s]));
@@ -506,19 +569,19 @@ export async function downloadIssueImportTemplate(state, primaryHex = '#6d28d9')
     firstTwo.forEach((u) => {
       const ciName = commonById[u.commonItemId]?.name || 'Item';
       const firstSize = (u.sizeIds || []).map((id) => sizeById[id]?.label).find(Boolean) || 'M';
-      sampleRows.push(['Arun', 'TR101', activeCat.name, ciName, firstSize, 2]);
+      sampleRows.push([today, 'Arun', 'TR101', activeCat.name, ciName, firstSize, 2]);
     });
     firstTwo.forEach((u) => {
       const ciName = commonById[u.commonItemId]?.name || 'Item';
       const firstSize = (u.sizeIds || []).map((id) => sizeById[id]?.label).find(Boolean) || 'L';
-      sampleRows.push(['Kumar', '', activeCat.name, ciName, firstSize, 2]);
+      sampleRows.push([today, 'Kumar', '', activeCat.name, ciName, firstSize, 2]);
     });
   } else {
     sampleRows = [
-      ['Arun', 'TR101', 'Trainee', 'T-Shirt', 'M', 2],
-      ['Arun', 'TR101', 'Trainee', 'Pant', '32', 2],
-      ['Kumar', '', 'Trainee', 'T-Shirt', 'L', 2],
-      ['Kumar', '', 'Trainee', 'Pant', '34', 2],
+      [today, 'Arun', 'TR101', 'Trainee', 'T-Shirt', 'M', 2],
+      [today, 'Arun', 'TR101', 'Trainee', 'Pant', '32', 2],
+      [today, 'Kumar', '', 'Trainee', 'T-Shirt', 'L', 2],
+      [today, 'Kumar', '', 'Trainee', 'Pant', '34', 2],
     ];
   }
 
@@ -531,8 +594,9 @@ export async function downloadIssueImportTemplate(state, primaryHex = '#6d28d9')
       cell.font = { name: 'Calibri', size: 10 };
       cell.alignment = {
         vertical: 'middle',
-        horizontal: cIdx === 4 || cIdx === 5 ? 'center' : 'left',
+        horizontal: cIdx === 0 || cIdx === 5 || cIdx === 6 ? 'center' : 'left',
       };
+      if (cIdx === 0) cell.numFmt = 'yyyy-mm-dd';
       cell.border = { bottom: { style: 'thin', color: { argb: 'FFE2E8F0' } } };
     });
   });
@@ -607,6 +671,7 @@ export async function parseIssueImportExcel(file, state, inventoryLedger = []) {
     return null;
   };
 
+  const colDate = resolveCol(['Date', 'Issue Date'], 'Date', false);
   const colName = resolveCol(['Name', 'Trainee Name', 'Employee Name', 'Full Name'], 'Name', true);
   const colId = resolveCol(['ID', 'Trainee ID', 'Employee ID', 'Emp ID'], 'ID', false);
   const colCategory = resolveCol(['Category', 'Department'], 'Category', true);
@@ -634,6 +699,7 @@ export async function parseIssueImportExcel(file, state, inventoryLedger = []) {
 
   for (let rIdx = 2; rIdx <= sheet.rowCount; rIdx += 1) {
     const row = sheet.getRow(rIdx);
+    const dateRaw = colDate ? row.getCell(colDate).value : '';
     const name = cellToString(row.getCell(colName).value);
     const employeeId = colId ? cellToString(row.getCell(colId).value) : '';
     const categoryName = cellToString(row.getCell(colCategory).value);
@@ -642,11 +708,13 @@ export async function parseIssueImportExcel(file, state, inventoryLedger = []) {
     const qtyRaw = row.getCell(colQty).value;
 
     // Skip fully blank rows
-    if (!name && !employeeId && !categoryName && !commonItemName && !sizeLabel && cellToString(qtyRaw) === '') {
+    if (!cellToString(dateRaw) && !name && !employeeId && !categoryName && !commonItemName && !sizeLabel && cellToString(qtyRaw) === '') {
       continue;
     }
 
     const rowErrors = [];
+    const parsedDate = parseOptionalDate(dateRaw);
+    if (parsedDate.invalid) rowErrors.push(parsedDate.reason);
     if (!name) rowErrors.push('Name is mandatory.');
     if (!categoryName) rowErrors.push('Category is mandatory.');
     if (!commonItemName) rowErrors.push('Common Item is mandatory.');
@@ -722,10 +790,11 @@ export async function parseIssueImportExcel(file, state, inventoryLedger = []) {
     const skuKey = stockSkuKey(resolvedUniformType.id, sizeObj.id);
     const availableStock = ledgerByKey.get(skuKey)?.availableStock ?? 0;
 
-    fpParts.push(`${name}|${employeeId}|${category.id}|${resolvedUniformType.id}|${sizeObj.id}|${parsedQty.value}`);
+    fpParts.push(`${parsedDate.value}|${name}|${employeeId}|${category.id}|${resolvedUniformType.id}|${sizeObj.id}|${parsedQty.value}`);
 
     resolvedRows.push({
       rowNumber: rIdx,
+      date: parsedDate.value,
       name: name.trim(),
       employeeId: employeeId.trim(),
       idStatus: employeeId.trim() ? 'ID Assigned' : 'Pending ID',
@@ -749,16 +818,17 @@ export async function parseIssueImportExcel(file, state, inventoryLedger = []) {
     totalDemandBySku.set(r.skuKey, (totalDemandBySku.get(r.skuKey) || 0) + r.quantity);
   });
 
-  // Group rows by trainee (ID+Category when ID provided, else Name+Category for Pending ID)
+  // Group rows by trainee + Date (ID+Category+Date when ID provided, else Name+Category+Date for Pending ID)
   const groupMap = new Map();
   resolvedRows.forEach((r) => {
     const groupKey = r.employeeId
-      ? `id::${normalizeText(r.employeeId)}::${r.categoryId}`
-      : `pending::${normalizeText(r.name)}::${r.categoryId}`;
+      ? `id::${normalizeText(r.employeeId)}::${r.categoryId}::${r.date}`
+      : `pending::${normalizeText(r.name)}::${r.categoryId}::${r.date}`;
 
     if (!groupMap.has(groupKey)) {
       groupMap.set(groupKey, {
         groupKey,
+        issueDate: r.date,
         employeeName: r.name,
         employeeId: r.employeeId,
         idStatus: r.idStatus,

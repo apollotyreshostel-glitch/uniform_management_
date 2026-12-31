@@ -150,7 +150,7 @@ export function IssueImportModal({ open, onClose }) {
                 1. Download Issue Import Template (.xlsx)
               </p>
               <p className="text-[11px] text-slate-600 dark:text-slate-400">
-                Exact 6 columns only — <strong>no Uniform Type</strong> and <strong>no purchase cost</strong> required. Sheet 2 shows your live Category Mapping Guide.
+                Exact 7 columns only — <strong>no Uniform Type</strong> and <strong>no purchase cost</strong> required. Sheet 2 shows your live Category Mapping Guide.
               </p>
             </div>
             <button
@@ -170,7 +170,7 @@ export function IssueImportModal({ open, onClose }) {
                 className="px-2.5 py-1 rounded-lg font-semibold bg-white dark:bg-[#161326] text-slate-700 dark:text-slate-200 border border-brand-200/70 dark:border-[#322c4a]"
               >
                 {i + 1}. {h}
-                {h === 'ID' ? (
+                {h === 'ID' || h === 'Date' ? (
                   <span className="ml-1 font-normal text-slate-400">(Optional)</span>
                 ) : (
                   <span className="ml-0.5 text-rose-500">*</span>
@@ -192,6 +192,7 @@ export function IssueImportModal({ open, onClose }) {
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-[#26213c] text-slate-600 dark:text-slate-300">
                 <tr>
+                  <td className="px-3 py-1.5 font-mono">2026-12-31</td>
                   <td className="px-3 py-1.5">Arun</td>
                   <td className="px-3 py-1.5">TR101</td>
                   <td className="px-3 py-1.5">Trainee</td>
@@ -200,6 +201,7 @@ export function IssueImportModal({ open, onClose }) {
                   <td className="px-3 py-1.5">2</td>
                 </tr>
                 <tr>
+                  <td className="px-3 py-1.5 font-mono">2026-12-31</td>
                   <td className="px-3 py-1.5">Arun</td>
                   <td className="px-3 py-1.5">TR101</td>
                   <td className="px-3 py-1.5">Trainee</td>
@@ -208,6 +210,7 @@ export function IssueImportModal({ open, onClose }) {
                   <td className="px-3 py-1.5">2</td>
                 </tr>
                 <tr>
+                  <td className="px-3 py-1.5 font-mono">2026-12-31</td>
                   <td className="px-3 py-1.5">Kumar</td>
                   <td className="px-3 py-1.5 italic text-slate-400">(blank → Pending ID)</td>
                   <td className="px-3 py-1.5">Trainee</td>
@@ -384,6 +387,11 @@ export function IssueImportModal({ open, onClose }) {
                           <Badge variant="warning">Pending ID</Badge>
                         )}
                         <Badge variant="brand">{group.categoryName}</Badge>
+                        {group.issueDate && (
+                          <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                            · {group.issueDate}
+                          </span>
+                        )}
                         {group.nameMismatchWarning && (
                           <Badge variant="warning">Name differs on same ID</Badge>
                         )}

@@ -1577,7 +1577,7 @@ export function AppProvider({ children }) {
                 uniformTypeId: r.uniformTypeId,
                 sizeId: r.sizeId,
                 quantity: r.enteredQty,
-                date: today,
+                date: r.date || today,
                 receivedBy: actor,
                 remarks: `Excel Stock Update (${batchTag})`,
               });
@@ -1606,7 +1606,7 @@ export function AppProvider({ children }) {
               previousMinStock: r.minStock ?? 10,
               newMinStock: r.minStock ?? 10,
               editedBy: actor,
-              editedAt: new Date().toISOString(),
+              editedAt: r.date ? `${r.date}T12:00:00.000Z` : new Date().toISOString(),
               remarks: `Excel Replace (${batchTag})`,
             });
           }
@@ -1695,7 +1695,7 @@ export function AppProvider({ children }) {
           idStatus: cleanId ? 'ID Assigned' : 'Pending ID',
           employeeName: group.employeeName.trim(),
           categoryId: group.categoryId,
-          issueDate: today,
+          issueDate: group.issueDate || today,
           issuedBy: actor,
           remarks: remarkText,
           importRef: batchRef,

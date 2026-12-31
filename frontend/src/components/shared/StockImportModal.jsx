@@ -139,10 +139,13 @@ export function StockImportModal({ open, onClose }) {
                     ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800'
                     : i === 7
                     ? 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800'
+                    : i === 8
+                    ? 'bg-sky-50 text-sky-700 border-sky-200 dark:bg-sky-950/40 dark:text-sky-300 dark:border-sky-800'
                     : 'bg-white text-slate-600 border-slate-200 dark:bg-[#161326] dark:text-slate-300 dark:border-[#322c4a]'
                 }`}
               >
                 {i + 1}. {h}
+                {i === 8 && <span className="ml-1 font-normal opacity-75">(Optional)</span>}
               </span>
             ))}
           </div>
@@ -166,7 +169,7 @@ export function StockImportModal({ open, onClose }) {
             </div>
           </div>
           <p className="text-[10px] text-slate-500">
-            Leave both columns blank to keep a row unchanged. Never fill both columns in the same row. Negative numbers & duplicate rows are rejected.
+            Leave both update columns blank to keep a row unchanged. Never fill both columns in the same row. Optional <strong>Date</strong> accepts YYYY-MM-DD / DD-MM-YYYY (blank uses today). Negative numbers & duplicate rows are rejected.
           </p>
         </div>
 
@@ -255,6 +258,7 @@ export function StockImportModal({ open, onClose }) {
                   <thead className="table-header sticky top-0">
                     <tr>
                       <th className="px-3 py-2 text-center">Row</th>
+                      <th className="px-3 py-2 text-left">Date</th>
                       <th className="px-3 py-2 text-left">Common Item</th>
                       <th className="px-3 py-2 text-left">Uniform Type</th>
                       <th className="px-3 py-2 text-center">Size</th>
@@ -268,6 +272,7 @@ export function StockImportModal({ open, onClose }) {
                     {result.updateRows.map((r) => (
                       <tr key={r.skuKey} className="hover:bg-slate-50/70 dark:hover:bg-[#1e1a30]/50">
                         <td className="px-3 py-2 text-center text-slate-400">{r.rowNumber}</td>
+                        <td className="px-3 py-2 whitespace-nowrap text-slate-600 dark:text-slate-300 font-mono">{r.date}</td>
                         <td className="px-3 py-2"><Badge variant="brand">{r.commonItemName}</Badge></td>
                         <td className="px-3 py-2 font-semibold text-slate-900 dark:text-white">{r.uniformTypeName}</td>
                         <td className="px-3 py-2 text-center"><Badge>{r.sizeLabel}</Badge></td>
