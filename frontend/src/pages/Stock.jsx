@@ -8,12 +8,14 @@ import {
   History,
   FilePenLine,
   Upload,
+  Download,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { usePermissions } from '../hooks/usePermissions';
 import { Badge, KpiCard, Modal, Pagination, EmptyState } from '../components/ui/Primitives';
 import { AccessDenied } from '../components/ui/Feedback';
-import { ExcelImportModal } from '../components/shared/ExcelImportModal';
+import { StockImportModal } from '../components/shared/StockImportModal';
+import { downloadStockUpdateTemplate } from '../services/excelImportService';
 import { formatCurrency, formatDate, formatDateTime, formatNumber, todayISO } from '../utils/formatters';
 
 export function StockPage() {
@@ -28,7 +30,7 @@ export function StockPage() {
     getSizesForUniform,
     addStockArrival,
     editStockManual,
-    importStockRows,
+    notify,
   } = useApp();
   const { canView, canCreate, canEdit } = usePermissions('stock');
 
@@ -254,13 +256,29 @@ export function StockPage() {
             Inventory Actions
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            {canCreate && (
+            {(canCreate || canEdit) && (
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    await downloadStockUpdateTemplate(state, inventoryLedger, state.settings.primaryColor);
+                    notify('Stock Update Template downloaded');
+                  } catch (err) {
+                    notify(err.message || 'Failed to download template', 'error');
+                  }
+                }}
+                className="btn-secondary !py-2 !text-xs"
+              >
+                <Download className="w-4 h-4 text-brand-600" /> Download Stock Update Template
+              </button>
+            )}
+            {(canCreate || canEdit) && (
               <button
                 type="button"
                 onClick={() => setImportOpen(true)}
                 className="btn-secondary !py-2 !text-xs"
               >
-                <Upload className="w-4 h-4 text-emerald-600" /> Import Excel
+                <Upload className="w-4 h-4 text-emerald-600" /> Import Stock Excel
               </button>
             )}
             {canCreate && (
@@ -787,11 +805,9 @@ export function StockPage() {
         </form>
       </Modal>
 
-      <ExcelImportModal
+      <StockImportModal
         open={importOpen}
         onClose={() => setImportOpen(false)}
-        mode="stock"
-        onImport={importStockRows}
       />
     </div>
   );

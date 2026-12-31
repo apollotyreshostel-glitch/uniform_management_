@@ -1,4 +1,5 @@
 import React, { useState, useMemo, useEffect } from 'react';
+import { useLocation } from 'react-router-dom';
 import {
   Plus,
   Trash2,
@@ -18,7 +19,7 @@ import { usePermissions } from '../hooks/usePermissions';
 import { Badge, ConfirmDialog, EmptyState, Modal, Pagination } from '../components/ui/Primitives';
 import { AccessDenied } from '../components/ui/Feedback';
 import { IssueSlipModal } from '../components/shared/IssueSlipModal';
-import { ExcelImportModal } from '../components/shared/ExcelImportModal';
+import { IssueImportModal } from '../components/shared/IssueImportModal';
 import { formatDate, todayISO, isDateInRange } from '../utils/formatters';
 import { stockSkuKey } from '../utils/inventory';
 
@@ -46,9 +47,9 @@ export function IssuePage() {
     createIssue,
     updateIssueEmployeeId,
     deleteIssue,
-    importIssueRows,
   } = useApp();
   const { canView, canCreate, canEdit, canDelete, canExport } = usePermissions('issue');
+  const location = useLocation();
 
   const activeCategories = useMemo(
     () => state.categories.filter((c) => c.active !== false),
@@ -81,7 +82,19 @@ export function IssuePage() {
   const [deleteTarget, setDeleteTarget] = useState(null);
   const [assignModalIssue, setAssignModalIssue] = useState(null);
   const [assignIdInput, setAssignIdInput] = useState('');
+  const [assignAllMatching, setAssignAllMatching] = useState(true);
   const [importOpen, setImportOpen] = useState(false);
+
+  // Auto-populate Trainee details when navigated from Trainee History "+ Issue Uniform"
+  useEffect(() => {
+    const prefill = location.state?.prefill;
+    if (!prefill) return;
+    if (prefill.employeeName) setEmployeeName(prefill.employeeName);
+    if (prefill.employeeId) setEmployeeId(prefill.employeeId);
+    if (prefill.categoryId) setCategoryId(prefill.categoryId);
+    setRegularSelections({});
+    setFormError('');
+  }, [location.state]);
 
   const effectiveCategoryId = activeCategories.some((c) => c.id === categoryId)
     ? categoryId
@@ -364,12 +377,28 @@ export function IssuePage() {
   const activeList = listTab === 'pending' ? pendingIssues : filteredHistory;
   const pagedList = activeList.slice((page - 1) * pageSize, page * pageSize);
 
+  const matchingPendingCount = useMemo(() => {
+    if (!assignModalIssue) return 0;
+    const tName = (assignModalIssue.employeeName || '').trim().toLowerCase();
+    return state.issues.filter(
+      (i) =>
+        (i.idStatus === 'Pending ID' || !String(i.employeeId || '').trim()) &&
+        (i.employeeName || '').trim().toLowerCase() === tName &&
+        i.categoryId === assignModalIssue.categoryId
+    ).length;
+  }, [assignModalIssue, state.issues]);
+
   const handleAssignIdSubmit = (e) => {
     e.preventDefault();
     if (!assignModalIssue) return;
-    if (updateIssueEmployeeId(assignModalIssue.id, assignIdInput)) {
+    if (
+      updateIssueEmployeeId(assignModalIssue.id, assignIdInput, {
+        updateAllMatching: assignAllMatching,
+      })
+    ) {
       setAssignModalIssue(null);
       setAssignIdInput('');
+      setAssignAllMatching(true);
     }
   };
 
@@ -397,7 +426,7 @@ export function IssuePage() {
                 className="btn-secondary !py-1.5 !px-3 !text-xs"
               >
                 <Upload className="w-3.5 h-3.5 text-emerald-600" />
-                Import Excel
+                Import Issue Excel
               </button>
               <div className="text-right">
                 <span className="text-slate-500 block">Selected Types</span>
@@ -1089,6 +1118,20 @@ export function IssuePage() {
               className="input-base"
             />
           </div>
+          {matchingPendingCount > 1 && (
+            <label className="flex items-start gap-2 text-xs text-slate-600 dark:text-slate-300 bg-brand-50/50 dark:bg-brand-900/20 p-2.5 rounded-xl border border-brand-200/70 dark:border-brand-800/40 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={assignAllMatching}
+                onChange={(e) => setAssignAllMatching(e.target.checked)}
+                className="mt-0.5 rounded border-slate-300 text-brand-700"
+              />
+              <span>
+                Also update all <strong>{matchingPendingCount}</strong> pending transactions matching{' '}
+                <strong>{assignModalIssue?.employeeName}</strong>.
+              </span>
+            </label>
+          )}
           <p className="text-[11px] text-slate-500">
             Updates the original issue transaction without creating a duplicate record. Status will change from <strong>Pending ID</strong> to <strong>ID Assigned</strong>.
           </p>
@@ -1106,11 +1149,9 @@ export function IssuePage() {
         confirmLabel="Delete & Restore Stock"
       />
 
-      <ExcelImportModal
+      <IssueImportModal
         open={importOpen}
         onClose={() => setImportOpen(false)}
-        mode="issues"
-        onImport={importIssueRows}
       />
     </div>
   );

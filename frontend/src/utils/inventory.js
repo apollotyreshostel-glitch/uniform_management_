@@ -156,6 +156,7 @@ export const MODULE_KEYS = [
   { id: 'dashboard', label: 'Dashboard' },
   { id: 'uniformDashboard', label: 'Uniform Dashboard' },
   { id: 'issue', label: 'Issue' },
+  { id: 'traineeHistory', label: 'Trainee History' },
   { id: 'reports', label: 'Reports' },
   { id: 'stock', label: 'Stock' },
   { id: 'plans', label: 'Plans & Budget' },
@@ -187,9 +188,12 @@ export function hasPermission(user, roles, moduleKey, action = 'view') {
   const role = roles.find((r) => r.id === user.roleId);
   if (!role) return false;
   if (role.id === SUPER_ADMIN_ROLE_ID) return true;
-  // Fallback for migrated roles that haven't explicitly toggled uniformDashboard yet
+  // Fallback for migrated roles that haven't explicitly toggled uniformDashboard or traineeHistory yet
   if (moduleKey === 'uniformDashboard' && !role.permissions?.uniformDashboard) {
     return Boolean(role.permissions?.dashboard?.[action]);
+  }
+  if (moduleKey === 'traineeHistory' && !role.permissions?.traineeHistory) {
+    return Boolean(role.permissions?.issue?.[action]);
   }
   return Boolean(role.permissions?.[moduleKey]?.[action]);
 }

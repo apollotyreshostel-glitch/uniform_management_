@@ -7,6 +7,7 @@ import { LoginPage } from './pages/LoginPage';
 import { DashboardPage } from './pages/Dashboard';
 import { UniformDashboardPage } from './pages/UniformDashboard';
 import { IssuePage } from './pages/Issue';
+import { TraineeHistoryPage } from './pages/TraineeHistory';
 import { ReportsPage } from './pages/Reports';
 import { StockPage } from './pages/Stock';
 import { PlansBudgetPage } from './pages/PlansBudget';
@@ -32,6 +33,7 @@ function AppRoutes() {
         <Route path="/" element={<DashboardPage />} />
         <Route path="/uniform-dashboard" element={<UniformDashboardPage />} />
         <Route path="/issue" element={<IssuePage />} />
+        <Route path="/trainee-history" element={<TraineeHistoryPage />} />
         <Route path="/reports" element={<ReportsPage />} />
         <Route path="/stock" element={<StockPage />} />
         <Route path="/plans" element={<PlansBudgetPage />} />

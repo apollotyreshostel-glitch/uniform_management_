@@ -529,38 +529,60 @@ export function AppProvider({ children }) {
     [state, notify]
   );
 
-  // Updates ID on an existing Pending ID issue record WITHOUT duplicating transactions
+  // Updates ID on an existing Pending ID issue record WITHOUT duplicating transactions.
+  // When updateAllMatching is true, assigns the ID to ALL pending transactions matching the same name + category.
   const updateIssueEmployeeId = useCallback(
-    (issueId, newEmployeeId) => {
+    (issueId, newEmployeeId, { updateAllMatching = false } = {}) => {
       const cleanId = (newEmployeeId || '').trim();
       if (!cleanId) {
         notify('Please enter a valid Trainee / Employee ID.', 'error');
         return false;
       }
+      let updatedCount = 0;
       setState((prev) => {
         const target = prev.issues.find((i) => i.id === issueId);
         if (!target) return prev;
+        const targetName = (target.employeeName || '').trim().toLowerCase();
+        const assignedAt = new Date().toISOString();
+
+        const nextIssues = prev.issues.map((i) => {
+          const isTarget = i.id === issueId;
+          const isPendingSameTrainee =
+            updateAllMatching &&
+            (i.idStatus === 'Pending ID' || !String(i.employeeId || '').trim()) &&
+            (i.employeeName || '').trim().toLowerCase() === targetName &&
+            i.categoryId === target.categoryId;
+
+          if (isTarget || isPendingSameTrainee) {
+            updatedCount += 1;
+            return {
+              ...i,
+              employeeId: cleanId,
+              idStatus: 'ID Assigned',
+              idAssignedAt: assignedAt,
+            };
+          }
+          return i;
+        });
+
         return {
           ...prev,
-          issues: prev.issues.map((i) =>
-            i.id === issueId
-              ? {
-                  ...i,
-                  employeeId: cleanId,
-                  idStatus: 'ID Assigned',
-                  idAssignedAt: new Date().toISOString(),
-                }
-              : i
-          ),
+          issues: nextIssues,
           activityLogs: withLog(
             prev,
             'ID Assigned',
             'Issue',
-            `Assigned ID "${cleanId}" to ${target.employeeName} (${target.refNo})`
+            updatedCount > 1
+              ? `Assigned ID "${cleanId}" to ${updatedCount} pending transaction(s) for ${target.employeeName}`
+              : `Assigned ID "${cleanId}" to ${target.employeeName} (${target.refNo})`
           ),
         };
       });
-      notify(`ID "${cleanId}" assigned — status updated to ID Assigned`);
+      notify(
+        updatedCount > 1
+          ? `ID "${cleanId}" assigned across ${updatedCount} pending transactions`
+          : `ID "${cleanId}" assigned — status updated to ID Assigned`
+      );
       return true;
     },
     [notify]
@@ -1504,6 +1526,206 @@ export function AppProvider({ children }) {
     [notify]
   );
 
+  // ---------------- EXCEL STOCK UPDATE IMPORT (Add / Replace Methods) ----------------
+  const applyStockUpdateImport = useCallback(
+    (updateRows = []) => {
+      if (!updateRows.length) return false;
+
+      const batchTag = `STK-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}-${Math.random()
+        .toString(36)
+        .slice(2, 5)
+        .toUpperCase()}`;
+      const today = todayISO();
+
+      setState((prev) => {
+        const stockOpening = [...prev.stockOpening];
+        const stockArrivals = [...prev.stockArrivals];
+        const manualStockEdits = [...(prev.manualStockEdits || [])];
+        const actor = prev.users.find((u) => u.id === prev.activeUserId)?.name || 'Store Manager';
+        let arrivalSeq = stockArrivals.length;
+        let addCount = 0;
+        let replaceCount = 0;
+
+        updateRows.forEach((r) => {
+          const arrivedQty = stockArrivals
+            .filter((a) => a.uniformTypeId === r.uniformTypeId && a.sizeId === r.sizeId)
+            .reduce((s, a) => s + Number(a.quantity || 0), 0);
+          const issuedQty = prev.issues.reduce(
+            (s, iss) =>
+              s +
+              (iss.items || [])
+                .filter((it) => it.uniformTypeId === r.uniformTypeId && it.sizeId === r.sizeId)
+                .reduce((sum, it) => sum + Number(it.quantity || 0), 0),
+            0
+          );
+
+          const openIdx = stockOpening.findIndex(
+            (o) => o.uniformTypeId === r.uniformTypeId && o.sizeId === r.sizeId
+          );
+          const currentOpen = openIdx >= 0 ? Number(stockOpening[openIdx].openingStock || 0) : 0;
+          const currentAvail = Math.max(0, currentOpen + arrivedQty - issuedQty);
+
+          if (r.method === 'ADD') {
+            addCount += 1;
+            if (r.enteredQty > 0) {
+              const refNo = generateRefNo('ARR', arrivalSeq);
+              arrivalSeq += 1;
+              stockArrivals.unshift({
+                id: generateId('arr'),
+                refNo,
+                commonItemId: r.commonItemId,
+                uniformTypeId: r.uniformTypeId,
+                sizeId: r.sizeId,
+                quantity: r.enteredQty,
+                date: today,
+                receivedBy: actor,
+                remarks: `Excel Stock Update (${batchTag})`,
+              });
+            }
+          } else {
+            replaceCount += 1;
+            const nextOpening = Math.max(0, Number(r.enteredQty)) - arrivedQty + issuedQty;
+            if (openIdx >= 0) {
+              stockOpening[openIdx] = {
+                ...stockOpening[openIdx],
+                openingStock: nextOpening,
+              };
+            } else {
+              stockOpening.push({
+                uniformTypeId: r.uniformTypeId,
+                sizeId: r.sizeId,
+                openingStock: nextOpening,
+              });
+            }
+            manualStockEdits.unshift({
+              id: generateId('med'),
+              uniformTypeId: r.uniformTypeId,
+              sizeId: r.sizeId,
+              previousAvailable: currentAvail,
+              newAvailable: Math.max(0, Number(r.enteredQty)),
+              previousMinStock: r.minStock ?? 10,
+              newMinStock: r.minStock ?? 10,
+              editedBy: actor,
+              editedAt: new Date().toISOString(),
+              remarks: `Excel Replace (${batchTag})`,
+            });
+          }
+        });
+
+        return {
+          ...prev,
+          stockOpening,
+          stockArrivals,
+          manualStockEdits,
+          activityLogs: withLog(
+            prev,
+            'Excel Stock Update',
+            'Stock',
+            `Applied ${updateRows.length} stock update(s) from Excel (${addCount} Added, ${replaceCount} Replaced) — Ref ${batchTag}`
+          ),
+        };
+      });
+
+      notify(`Updated ${updateRows.length} stock record(s) from Excel (${batchTag})`);
+      return true;
+    },
+    [notify]
+  );
+
+  // ---------------- BULK ISSUE IMPORT (Grouped by Trainee, Atomic Stock Check) ----------------
+  const commitBulkIssueImport = useCallback(
+    (traineeGroups = [], importRef = '', fingerprint = '') => {
+      if (!traineeGroups.length) {
+        return { ok: false, error: 'No trainee groups to import.' };
+      }
+
+      // Synchronous pre-check against live ledger so caller receives immediate status
+      const liveLedger = computeInventoryLedger(state);
+      const liveMap = new Map(liveLedger.map((r) => [r.key, r]));
+      const demandTotals = new Map();
+
+      traineeGroups.forEach((group) => {
+        (group.rows || []).forEach((row) => {
+          const key = stockSkuKey(row.uniformTypeId, row.sizeId);
+          demandTotals.set(key, (demandTotals.get(key) || 0) + Number(row.quantity || 0));
+        });
+      });
+
+      for (const [skuKey, reqQty] of demandTotals.entries()) {
+        const rec = liveMap.get(skuKey);
+        const avail = rec ? rec.availableStock : 0;
+        if (reqQty > avail) {
+          const msg = `Insufficient stock for ${rec?.uniformTypeName || 'item'} (Size ${rec?.sizeLabel || ''}). Available: ${avail}, Required: ${reqQty}.`;
+          notify(msg, 'error');
+          return { ok: false, error: msg };
+        }
+      }
+
+      const today = todayISO();
+      const actor = state.users.find((u) => u.id === state.activeUserId)?.name || 'Store Operator';
+      const batchRef = importRef || `IMP-ISS-${Date.now().toString(36).toUpperCase()}`;
+      const remarkText = fingerprint
+        ? `Bulk Excel Import · Ref: ${batchRef} · ${fingerprint}`
+        : `Bulk Excel Import · Ref: ${batchRef}`;
+
+      let totalUnits = 0;
+      const newIssues = [];
+      let seq = state.issues.length;
+
+      traineeGroups.forEach((group) => {
+        const cleanId = (group.employeeId || '').trim();
+        const refNo = generateRefNo('ISS', seq);
+        seq += 1;
+
+        const items = (group.rows || []).map((row) => {
+          totalUnits += Number(row.quantity || 0);
+          return {
+            commonItemId: row.commonItemId,
+            uniformTypeId: row.uniformTypeId,
+            sizeId: row.sizeId,
+            quantity: Number(row.quantity),
+            isSpecial: false,
+          };
+        });
+
+        newIssues.push({
+          id: generateId('iss'),
+          refNo,
+          employeeId: cleanId,
+          idStatus: cleanId ? 'ID Assigned' : 'Pending ID',
+          employeeName: group.employeeName.trim(),
+          categoryId: group.categoryId,
+          issueDate: today,
+          issuedBy: actor,
+          remarks: remarkText,
+          importRef: batchRef,
+          items,
+        });
+      });
+
+      const pendingCount = newIssues.filter((i) => i.idStatus === 'Pending ID').length;
+
+      setState((prev) => ({
+        ...prev,
+        issues: [...newIssues, ...prev.issues],
+        activityLogs: withLog(
+          prev,
+          'Excel Issue Import',
+          'Issue',
+          `Bulk imported ${newIssues.length} trainee transaction(s) (${totalUnits} units, ${pendingCount} Pending ID) — Ref ${batchRef}`
+        ),
+      }));
+
+      notify(
+        `Imported ${newIssues.length} issue transaction(s) (${totalUnits} units)${
+          pendingCount ? ` · ${pendingCount} Pending ID` : ''
+        }`
+      );
+      return { ok: true, count: newIssues.length, issues: newIssues };
+    },
+    [state, notify]
+  );
+
   // ---------------- RESET DEMO DATA ----------------
   const resetDemoData = useCallback(async () => {
     if (IS_API_CONFIGURED && hydratedFromApiRef.current) {
@@ -1586,6 +1808,8 @@ export function AppProvider({ children }) {
     updateCategoryQtyPerPerson,
     importStockRows,
     importIssueRows,
+    applyStockUpdateImport,
+    commitBulkIssueImport,
     resetDemoData,
   };
 

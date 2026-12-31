@@ -1,4 +1,5 @@
 import ExcelJS from 'exceljs';
+import { normalizeCategoryAssignments, stockSkuKey } from '../utils/inventory';
 
 function triggerDownload(buffer, filename) {
   const blob = new Blob([buffer], {
@@ -21,6 +22,10 @@ function normalizeHeader(h) {
     .replace(/[^a-z0-9]/g, '');
 }
 
+function normalizeText(v) {
+  return String(v || '').trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
 function cellToString(val) {
   if (val === null || val === undefined) return '';
   if (val instanceof Date) {
@@ -34,258 +39,813 @@ function cellToString(val) {
   return String(val).trim();
 }
 
-function parseDateValue(val) {
-  if (val instanceof Date && !Number.isNaN(val.getTime())) {
-    return val.toISOString().slice(0, 10);
-  }
-  const s = cellToString(val);
-  if (!s) return new Date().toISOString().slice(0, 10);
-  // YYYY-MM-DD
-  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
-  // DD-MM-YYYY or DD/MM/YYYY
-  const m = s.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{4})$/);
-  if (m) {
-    const [, dd, mm, yyyy] = m;
-    return `${yyyy}-${mm.padStart(2, '0')}-${dd.padStart(2, '0')}`;
-  }
-  const d = new Date(s);
-  if (!Number.isNaN(d.getTime())) return d.toISOString().slice(0, 10);
-  return null;
+function cleanArgb(hex, fallback = '6D28D9') {
+  const clean = String(hex || fallback).replace('#', '').toUpperCase().padEnd(6, '0').slice(0, 6);
+  return `FF${clean}`;
 }
 
-export const IMPORT_SCHEMAS = {
-  stock: {
-    title: 'Import Stock Data (Excel)',
-    filename: 'Stock_Import_Template.xlsx',
-    description:
-      'Upload current stock quantities. Missing Common Items, Uniform Types, and Sizes are created automatically.',
-    columns: [
-      { key: 'commonItem', label: 'Common Item', required: true, width: 18, note: 'e.g. T-Shirt, Pant, Shoes' },
-      { key: 'uniformType', label: 'Uniform Type', required: true, width: 22, note: 'e.g. Round Neck T-Shirt' },
-      { key: 'size', label: 'Size', required: true, width: 12, note: 'e.g. M, L, XL, 32, 9, Free Size' },
-      { key: 'availableStock', label: 'Available Stock', required: true, width: 16, note: 'Whole number ≥ 0' },
-      { key: 'minStock', label: 'Min Stock', required: false, width: 13, note: 'Optional (default: 10)' },
-      { key: 'purchasePrice', label: 'Unit Price', required: false, width: 13, note: 'Optional (default: 0)' },
-    ],
-    sampleRows: [
-      { commonItem: 'T-Shirt', uniformType: 'Round Neck T-Shirt', size: 'M', availableStock: 45, minStock: 15, purchasePrice: 260 },
-      { commonItem: 'T-Shirt', uniformType: 'Round Neck T-Shirt', size: 'L', availableStock: 50, minStock: 15, purchasePrice: 260 },
-      { commonItem: 'Pant', uniformType: 'Formal Pant', size: '32', availableStock: 35, minStock: 12, purchasePrice: 450 },
-      { commonItem: 'Shoes', uniformType: 'Safety Shoes', size: '9', availableStock: 20, minStock: 10, purchasePrice: 1150 },
-      { commonItem: 'Belt', uniformType: 'Uniform Belt', size: 'Free Size', availableStock: 40, minStock: 15, purchasePrice: 180 },
-    ],
-  },
-  issues: {
-    title: 'Import Issued Uniforms (Excel)',
-    filename: 'Issued_Uniforms_Import_Template.xlsx',
-    description:
-      'Bulk push uniform issue entries. Leave ID blank for Pending ID entries. Rows sharing the same Date + Name + Category are grouped into one transaction.',
-    columns: [
-      { key: 'date', label: 'Date', required: true, width: 15, note: 'YYYY-MM-DD or DD-MM-YYYY' },
-      { key: 'name', label: 'Name', required: true, width: 20, note: 'Employee / Trainee full name' },
-      { key: 'employeeId', label: 'ID', required: false, width: 14, note: 'Optional (blank = Pending ID)' },
-      { key: 'category', label: 'Category', required: true, width: 16, note: 'e.g. Trainee, Security, Production' },
-      { key: 'commonItem', label: 'Common Item', required: true, width: 16, note: 'e.g. T-Shirt, Pant, Shoes' },
-      { key: 'uniformType', label: 'Uniform Type', required: true, width: 22, note: 'e.g. Round Neck T-Shirt' },
-      { key: 'size', label: 'Size', required: true, width: 12, note: 'e.g. M, 32, 9' },
-      { key: 'quantity', label: 'Quantity', required: true, width: 12, note: 'Whole number ≥ 1' },
-      { key: 'remarks', label: 'Remarks', required: false, width: 24, note: 'Optional note' },
-    ],
-    sampleRows: [
-      { date: '2026-12-28', name: 'Arun Kumar', employeeId: 'TR-101', category: 'Trainee', commonItem: 'T-Shirt', uniformType: 'Round Neck T-Shirt', size: 'M', quantity: 2, remarks: 'Onboarding kit' },
-      { date: '2026-12-28', name: 'Arun Kumar', employeeId: 'TR-101', category: 'Trainee', commonItem: 'Pant', uniformType: 'Formal Pant', size: '32', quantity: 2, remarks: 'Onboarding kit' },
-      { date: '2026-12-29', name: 'Divya Menon', employeeId: '', category: 'Trainee', commonItem: 'Shoes', uniformType: 'Sports Shoes', size: '7', quantity: 1, remarks: 'ID pending HR' },
-    ],
-  },
-};
+function parseNonNegativeInt(raw) {
+  const s = cellToString(raw);
+  if (s === '') return { empty: true, value: null };
+  // Reject non-numeric strings or decimals
+  if (!/^-?\d+(\.0+)?$/.test(s)) {
+    return { empty: false, invalid: true, raw: s, reason: `Invalid number "${s}". Enter a whole number ≥ 0.` };
+  }
+  const num = Number(s);
+  if (!Number.isFinite(num) || !Number.isInteger(num)) {
+    return { empty: false, invalid: true, raw: s, reason: `Invalid number "${s}". Enter a whole number ≥ 0.` };
+  }
+  if (num < 0) {
+    return { empty: false, invalid: true, raw: s, reason: `Negative quantity "${s}" is not allowed.` };
+  }
+  return { empty: false, invalid: false, value: num };
+}
 
-export async function downloadImportTemplate(mode = 'stock', primaryHex = '#6d28d9') {
-  const schema = IMPORT_SCHEMAS[mode] || IMPORT_SCHEMAS.stock;
+function parsePositiveInt(raw) {
+  const s = cellToString(raw);
+  if (s === '') return { empty: true, invalid: true, raw: s, reason: 'Quantity is required.' };
+  if (!/^-?\d+(\.0+)?$/.test(s)) {
+    return { empty: false, invalid: true, raw: s, reason: `Invalid Quantity "${s}". Enter a whole number ≥ 1.` };
+  }
+  const num = Number(s);
+  if (!Number.isFinite(num) || !Number.isInteger(num) || num <= 0) {
+    return { empty: false, invalid: true, raw: s, reason: `Invalid Quantity "${s}". Must be a whole number ≥ 1.` };
+  }
+  return { empty: false, invalid: false, value: num };
+}
+
+function generateImportFingerprint(items = []) {
+  const payload = items
+    .map((x) => x.toLowerCase())
+    .sort()
+    .join('|');
+  let hash = 5381;
+  for (let i = 0; i < payload.length; i += 1) {
+    hash = ((hash << 5) + hash) + payload.charCodeAt(i);
+    hash |= 0;
+  }
+  return `FP-${(hash >>> 0).toString(16).toUpperCase().padStart(8, '0')}`;
+}
+
+/**
+ * Returns latest stock arrival quantity for each (uniformTypeId, sizeId) key
+ */
+function buildRecentArrivalMap(stockArrivals = []) {
+  const map = new Map();
+  // Sort ascending so newer date / later arrival wins
+  const sorted = [...stockArrivals].sort((a, b) => {
+    const da = String(a.date || '');
+    const db = String(b.date || '');
+    if (da !== db) return da.localeCompare(db);
+    return String(a.createdAt || a.id || '').localeCompare(String(b.createdAt || b.id || ''));
+  });
+  sorted.forEach((arr) => {
+    if (!arr.uniformTypeId || !arr.sizeId) return;
+    map.set(stockSkuKey(arr.uniformTypeId, arr.sizeId), Number(arr.quantity) || 0);
+  });
+  return map;
+}
+
+/* ========================================================================== */
+/* 1. STOCK UPDATE TEMPLATE & IMPORT (Add / Replace Methods)                  */
+/* ========================================================================== */
+
+export const STOCK_UPDATE_HEADERS = [
+  'S.No',
+  'Common Uniform Item',
+  'Uniform Type',
+  'Size',
+  'Current Available Stock',
+  'Recent Stock Arrival',
+  'Quantity To Add',
+  'Replace With Total Stock',
+];
+
+export async function downloadStockUpdateTemplate(state, inventoryLedger = [], primaryHex = '#6d28d9') {
   const workbook = new ExcelJS.Workbook();
-  workbook.creator = 'UniformVault';
+  workbook.creator = state?.settings?.appName || 'UniformVault';
   workbook.created = new Date();
 
-  const argbPrimary = `FF${(primaryHex || '#6d28d9').replace('#', '').toUpperCase().padEnd(6, '0').slice(0, 6)}`;
+  const argbPrimary = cleanArgb(primaryHex, '6D28D9');
+  const recentMap = buildRecentArrivalMap(state?.stockArrivals || []);
 
-  // Sheet 1: Data Template with sample rows
-  const sheet = workbook.addWorksheet('Data');
-  const hRow = sheet.getRow(1);
-  hRow.height = 26;
-  schema.columns.forEach((col, i) => {
-    const c = hRow.getCell(i + 1);
-    c.value = col.label;
-    c.font = { name: 'Calibri', size: 11, bold: true, color: { argb: 'FFFFFFFF' } };
-    c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: argbPrimary } };
-    c.alignment = { vertical: 'middle', horizontal: 'center' };
-    sheet.getColumn(i + 1).width = col.width;
+  const sheet = workbook.addWorksheet('Stock Update');
+  sheet.views = [{ state: 'frozen', ySplit: 1 }];
+
+  // Column widths
+  const widths = [8, 22, 26, 12, 22, 20, 18, 24];
+  widths.forEach((w, i) => {
+    sheet.getColumn(i + 1).width = w;
   });
 
-  schema.sampleRows.forEach((sample, idx) => {
+  // Header row (cols 1-6 reference gray/violet, cols 7-8 editable highlights)
+  const hRow = sheet.getRow(1);
+  hRow.height = 30;
+  STOCK_UPDATE_HEADERS.forEach((label, i) => {
+    const c = hRow.getCell(i + 1);
+    c.value = label;
+    const isAddCol = i === 6;
+    const isReplaceCol = i === 7;
+    c.font = { name: 'Calibri', size: 10.5, bold: true, color: { argb: 'FFFFFFFF' } };
+    c.fill = {
+      type: 'pattern',
+      pattern: 'solid',
+      fgColor: {
+        argb: isAddCol ? 'FF059669' : isReplaceCol ? 'FFD97706' : argbPrimary,
+      },
+    };
+    c.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
+    c.border = {
+      top: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+      bottom: { style: 'medium', color: { argb: 'FF94A3B8' } },
+      left: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+      right: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+    };
+  });
+
+  // Populate every configured inventory combination
+  const rows = inventoryLedger || [];
+  rows.forEach((rec, idx) => {
     const row = sheet.getRow(idx + 2);
-    row.height = 21;
-    schema.columns.forEach((col, cIdx) => {
-      const c = row.getCell(cIdx + 1);
-      c.value = sample[col.key] ?? '';
-      c.font = { name: 'Calibri', size: 10 };
-      c.alignment = { vertical: 'middle', horizontal: typeof sample[col.key] === 'number' ? 'right' : 'left' };
-      c.border = { bottom: { style: 'thin', color: { argb: 'FFE5E7EB' } } };
+    row.height = 22;
+    const recentArrival = recentMap.get(stockSkuKey(rec.uniformTypeId, rec.sizeId)) ?? 0;
+
+    const values = [
+      idx + 1,
+      rec.commonItemName || 'Other',
+      rec.uniformTypeName || '',
+      rec.sizeLabel || '',
+      Number(rec.availableStock || 0),
+      recentArrival,
+      '', // Quantity To Add (editable)
+      '', // Replace With Total Stock (editable)
+    ];
+
+    values.forEach((val, cIdx) => {
+      const cell = row.getCell(cIdx + 1);
+      cell.value = val;
+      const isEditable = cIdx >= 6;
+      const isNum = cIdx === 0 || cIdx === 4 || cIdx === 5;
+      cell.font = {
+        name: 'Calibri',
+        size: 10,
+        bold: cIdx === 2 || cIdx === 4,
+        color: { argb: isEditable ? 'FF0F172A' : 'FF334155' },
+      };
+      cell.fill = {
+        type: 'pattern',
+        pattern: 'solid',
+        fgColor: {
+          argb:
+            cIdx === 6
+              ? 'FFECFDF5'
+              : cIdx === 7
+              ? 'FFFFFBEB'
+              : idx % 2 === 1
+              ? 'FFF8FAFC'
+              : 'FFFFFFFF',
+        },
+      };
+      cell.alignment = {
+        vertical: 'middle',
+        horizontal: cIdx === 0 || cIdx === 3 || isEditable ? 'center' : isNum ? 'right' : 'left',
+      };
+      cell.border = {
+        top: { style: 'thin', color: { argb: 'FFE2E8F0' } },
+        bottom: { style: 'thin', color: { argb: 'FFE2E8F0' } },
+        left: { style: 'thin', color: { argb: 'FFE2E8F0' } },
+        right: { style: 'thin', color: { argb: 'FFE2E8F0' } },
+      };
+      if (isEditable) {
+        cell.numFmt = '0';
+      }
     });
   });
 
-  // Sheet 2: Format Guide
-  const guide = workbook.addWorksheet('Format Guide');
-  guide.getRow(1).getCell(1).value = `${schema.title} — Column Format Guide`;
-  guide.getRow(1).getCell(1).font = { name: 'Calibri', size: 13, bold: true };
-  guide.mergeCells(1, 1, 1, 3);
-  guide.getRow(3).values = ['Column Name', 'Required', 'Format / Example'];
+  // Format Guide sheet
+  const guide = workbook.addWorksheet('Instructions');
+  guide.getRow(1).getCell(1).value = 'Stock Update Excel — Instructions & Rules';
+  guide.getRow(1).getCell(1).font = { name: 'Calibri', size: 14, bold: true, color: { argb: argbPrimary } };
+  guide.mergeCells(1, 1, 1, 2);
+  guide.getColumn(1).width = 30;
+  guide.getColumn(2).width = 66;
+
+  const guideLines = [
+    ['Columns 1 to 6 (Reference)', 'Do NOT edit Common Uniform Item, Uniform Type, Size, Current Available Stock, or Recent Stock Arrival.'],
+    ['Method 1 — Quantity To Add', 'Enter a whole number (≥ 0) to ADD to existing stock. Example: Existing 100 + Add 50 = 150.'],
+    ['Method 2 — Replace With Total Stock', 'Enter a whole number (≥ 0) to REPLACE existing total stock. Example: Existing 100, Replace 180 = 180.'],
+    ['Leave Both Blank', 'Rows where both update columns are blank will remain UNCHANGED.'],
+    ['Important Rules', 'Do NOT fill both "Quantity To Add" and "Replace With Total Stock" in the same row. Negative numbers & duplicate rows are rejected.'],
+    ['Zero Stock Allowed', 'Entering 0 under "Replace With Total Stock" sets available stock to 0.'],
+  ];
+
+  guide.getRow(3).values = ['Rule', 'Description'];
   guide.getRow(3).font = { bold: true, color: { argb: 'FFFFFFFF' } };
   guide.getRow(3).eachCell((cell) => {
     cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: argbPrimary } };
   });
-  schema.columns.forEach((col, idx) => {
-    guide.getRow(4 + idx).values = [col.label, col.required ? 'YES' : 'Optional', col.note];
+  guideLines.forEach((line, i) => {
+    const r = guide.getRow(4 + i);
+    r.values = line;
+    r.height = 28;
+    r.eachCell((cell) => {
+      cell.alignment = { vertical: 'middle', wrapText: true };
+      cell.border = { bottom: { style: 'thin', color: { argb: 'FFE2E8F0' } } };
+    });
   });
-  guide.getColumn(1).width = 22;
-  guide.getColumn(2).width = 14;
-  guide.getColumn(3).width = 40;
 
   const buffer = await workbook.xlsx.writeBuffer();
-  triggerDownload(buffer, schema.filename);
+  const dateTag = new Date().toISOString().slice(0, 10);
+  triggerDownload(buffer, `Stock_Update_Template_${dateTag}.xlsx`);
 }
 
-/**
- * Parses uploaded .xlsx file against stock or issues schema
- */
-export async function parseExcelImport(file, mode = 'stock') {
-  const schema = IMPORT_SCHEMAS[mode] || IMPORT_SCHEMAS.stock;
+export async function parseStockUpdateExcel(file, state, inventoryLedger = []) {
   const buffer = await file.arrayBuffer();
   const workbook = new ExcelJS.Workbook();
   await workbook.xlsx.load(buffer);
 
   const sheet = workbook.worksheets[0];
   if (!sheet || sheet.rowCount < 2) {
-    throw new Error('The uploaded Excel file is empty or missing data rows.');
+    throw new Error('The uploaded Excel file is empty or contains no stock rows.');
   }
 
-  // Map normalized header name -> column index
+  // Map normalized headers -> column index
   const headerMap = new Map();
-  const headerRow = sheet.getRow(1);
-  headerRow.eachCell((cell, colNumber) => {
+  sheet.getRow(1).eachCell((cell, colNumber) => {
     headerMap.set(normalizeHeader(cellToString(cell.value)), colNumber);
   });
 
-  // Alias support so slight user naming variations still work smoothly
-  const ALIASES = {
-    commonItem: ['commonitem', 'commonuniformitem', 'item', 'group'],
-    uniformType: ['uniformtype', 'uniform', 'type', 'uniformname'],
-    size: ['size', 'sizelabel'],
-    availableStock: ['availablestock', 'stock', 'available', 'qty', 'quantity', 'count'],
-    minStock: ['minstock', 'minimumstock', 'minlevel', 'min'],
-    purchasePrice: ['unitprice', 'price', 'purchaseprice', 'rate'],
-    date: ['date', 'issuedate'],
-    name: ['name', 'employeename', 'traineename', 'fullname'],
-    employeeId: ['id', 'employeeid', 'traineeid', 'empid'],
-    category: ['category', 'department', 'group'],
-    quantity: ['quantity', 'qty', 'count'],
-    remarks: ['remarks', 'remark', 'notes', 'note'],
+  const resolveCol = (aliases, label, required = true) => {
+    for (const key of aliases) {
+      if (headerMap.has(normalizeHeader(key))) {
+        return headerMap.get(normalizeHeader(key));
+      }
+    }
+    if (required) {
+      throw new Error(`Missing required column "${label}". Download the Stock Update Template and try again.`);
+    }
+    return null;
   };
 
-  const resolvedCols = {};
-  for (const col of schema.columns) {
-    const candidates = [normalizeHeader(col.label), ...(ALIASES[col.key] || [])];
-    for (const key of candidates) {
-      if (headerMap.has(key)) {
-        resolvedCols[col.key] = headerMap.get(key);
-        break;
-      }
-    }
-    if (col.required && !resolvedCols[col.key]) {
-      throw new Error(`Missing required column "${col.label}". Please download and use the sample template.`);
-    }
-  }
+  const colCommon = resolveCol(['Common Uniform Item', 'Common Item', 'Item'], 'Common Uniform Item');
+  const colUniform = resolveCol(['Uniform Type', 'Uniform', 'Type'], 'Uniform Type');
+  const colSize = resolveCol(['Size', 'Size Label'], 'Size');
+  const colAdd = resolveCol(['Quantity To Add', 'Qty To Add', 'Add Stock', 'Add Quantity'], 'Quantity To Add');
+  const colReplace = resolveCol(
+    ['Replace With Total Stock', 'Replace Total Stock', 'Replace Stock', 'New Total Stock'],
+    'Replace With Total Stock'
+  );
 
-  const validRows = [];
+  const commonByName = new Map(
+    (state.commonItems || []).map((c) => [normalizeText(c.name), c])
+  );
+  const sizeByLabel = new Map(
+    (state.sizes || []).map((s) => [normalizeText(s.label), s])
+  );
+  const ledgerByKey = new Map(
+    (inventoryLedger || []).map((r) => [stockSkuKey(r.uniformTypeId, r.sizeId), r])
+  );
+
+  const seenSkus = new Map(); // skuKey -> first rowNumber
+  const updateRows = [];
   const errorRows = [];
+  let unchangedCount = 0;
 
-  for (let rIdx = 2; rIdx <= sheet.rowCount; rIdx++) {
+  for (let rIdx = 2; rIdx <= sheet.rowCount; rIdx += 1) {
     const row = sheet.getRow(rIdx);
-    // Skip completely empty rows
-    const hasAny = schema.columns.some((col) => {
-      const ci = resolvedCols[col.key];
-      return ci && cellToString(row.getCell(ci).value) !== '';
-    });
-    if (!hasAny) continue;
+    const commonName = cellToString(row.getCell(colCommon).value);
+    const uniformName = cellToString(row.getCell(colUniform).value);
+    const sizeLabel = cellToString(row.getCell(colSize).value);
+    const addRaw = row.getCell(colAdd).value;
+    const replaceRaw = row.getCell(colReplace).value;
 
-    const getVal = (key) => (resolvedCols[key] ? row.getCell(resolvedCols[key]).value : '');
-    const getStr = (key) => cellToString(getVal(key));
-
-    if (mode === 'stock') {
-      const commonItem = getStr('commonItem');
-      const uniformType = getStr('uniformType');
-      const size = getStr('size');
-      const availRaw = getStr('availableStock');
-      const minRaw = getStr('minStock');
-      const priceRaw = getStr('purchasePrice');
-
-      const availNum = Number(availRaw);
-      const minNum = minRaw === '' ? 10 : Number(minRaw);
-      const priceNum = priceRaw === '' ? 0 : Number(priceRaw);
-
-      if (!commonItem || !uniformType || !size) {
-        errorRows.push({ rowNumber: rIdx, reason: 'Common Item, Uniform Type, and Size are required.' });
-        continue;
-      }
-      if (availRaw === '' || !Number.isFinite(availNum) || availNum < 0) {
-        errorRows.push({ rowNumber: rIdx, reason: `Invalid Available Stock "${availRaw}". Must be ≥ 0.` });
-        continue;
-      }
-      validRows.push({
-        rowNumber: rIdx,
-        commonItem,
-        uniformType,
-        size,
-        availableStock: Math.floor(availNum),
-        minStock: Number.isFinite(minNum) && minNum >= 0 ? Math.floor(minNum) : 10,
-        purchasePrice: Number.isFinite(priceNum) && priceNum >= 0 ? priceNum : 0,
-      });
-    } else {
-      const dateStr = parseDateValue(getVal('date'));
-      const name = getStr('name');
-      const employeeId = getStr('employeeId');
-      const category = getStr('category');
-      const commonItem = getStr('commonItem');
-      const uniformType = getStr('uniformType');
-      const size = getStr('size');
-      const qtyRaw = getStr('quantity');
-      const remarks = getStr('remarks');
-      const qtyNum = Number(qtyRaw);
-
-      if (!dateStr) {
-        errorRows.push({ rowNumber: rIdx, reason: `Invalid Date "${getStr('date')}". Use YYYY-MM-DD.` });
-        continue;
-      }
-      if (!name || !category || !commonItem || !uniformType || !size) {
-        errorRows.push({ rowNumber: rIdx, reason: 'Name, Category, Common Item, Uniform Type, and Size are required.' });
-        continue;
-      }
-      if (!Number.isFinite(qtyNum) || qtyNum <= 0) {
-        errorRows.push({ rowNumber: rIdx, reason: `Invalid Quantity "${qtyRaw}". Must be ≥ 1.` });
-        continue;
-      }
-      validRows.push({
-        rowNumber: rIdx,
-        date: dateStr,
-        name,
-        employeeId,
-        category,
-        commonItem,
-        uniformType,
-        size,
-        quantity: Math.floor(qtyNum),
-        remarks,
-      });
+    // Skip fully blank rows
+    if (!commonName && !uniformName && !sizeLabel && cellToString(addRaw) === '' && cellToString(replaceRaw) === '') {
+      continue;
     }
+
+    if (!commonName || !uniformName || !sizeLabel) {
+      errorRows.push({
+        rowNumber: rIdx,
+        reason: 'Missing Common Uniform Item, Uniform Type, or Size.',
+      });
+      continue;
+    }
+
+    const commonItem = commonByName.get(normalizeText(commonName));
+    if (!commonItem) {
+      errorRows.push({
+        rowNumber: rIdx,
+        reason: `Unknown Common Uniform Item "${commonName}".`,
+      });
+      continue;
+    }
+
+    const uniformType = (state.uniformTypes || []).find(
+      (u) =>
+        u.commonItemId === commonItem.id &&
+        normalizeText(u.name) === normalizeText(uniformName)
+    );
+    if (!uniformType) {
+      errorRows.push({
+        rowNumber: rIdx,
+        reason: `Unknown Uniform Type "${uniformName}" under "${commonItem.name}".`,
+      });
+      continue;
+    }
+
+    const sizeObj = sizeByLabel.get(normalizeText(sizeLabel));
+    if (!sizeObj) {
+      errorRows.push({
+        rowNumber: rIdx,
+        reason: `Unknown Size "${sizeLabel}".`,
+      });
+      continue;
+    }
+    if (!(uniformType.sizeIds || []).includes(sizeObj.id)) {
+      errorRows.push({
+        rowNumber: rIdx,
+        reason: `Size "${sizeObj.label}" is not configured for "${uniformType.name}".`,
+      });
+      continue;
+    }
+
+    const skuKey = stockSkuKey(uniformType.id, sizeObj.id);
+    if (seenSkus.has(skuKey)) {
+      errorRows.push({
+        rowNumber: rIdx,
+        reason: `Duplicate inventory row for ${commonItem.name} → ${uniformType.name} (${sizeObj.label}). Already listed on Row ${seenSkus.get(skuKey)}.`,
+      });
+      continue;
+    }
+    seenSkus.set(skuKey, rIdx);
+
+    const parsedAdd = parseNonNegativeInt(addRaw);
+    const parsedReplace = parseNonNegativeInt(replaceRaw);
+
+    if (parsedAdd.invalid) {
+      errorRows.push({
+        rowNumber: rIdx,
+        reason: `Quantity To Add — ${parsedAdd.reason}`,
+      });
+      continue;
+    }
+    if (parsedReplace.invalid) {
+      errorRows.push({
+        rowNumber: rIdx,
+        reason: `Replace With Total Stock — ${parsedReplace.reason}`,
+      });
+      continue;
+    }
+
+    if (!parsedAdd.empty && !parsedReplace.empty) {
+      errorRows.push({
+        rowNumber: rIdx,
+        reason: `Both "Quantity To Add" (${parsedAdd.value}) and "Replace With Total Stock" (${parsedReplace.value}) are filled for ${uniformType.name} (${sizeObj.label}). Use only one method per row.`,
+      });
+      continue;
+    }
+
+    // Both blank -> keep unchanged
+    if (parsedAdd.empty && parsedReplace.empty) {
+      unchangedCount += 1;
+      continue;
+    }
+
+    const ledgerRow = ledgerByKey.get(skuKey);
+    const existingStock = ledgerRow ? Number(ledgerRow.availableStock || 0) : 0;
+    const isAdd = !parsedAdd.empty;
+    const enteredQty = isAdd ? parsedAdd.value : parsedReplace.value;
+    const finalStock = isAdd ? existingStock + enteredQty : enteredQty;
+
+    updateRows.push({
+      rowNumber: rIdx,
+      skuKey,
+      commonItemId: commonItem.id,
+      commonItemName: commonItem.name,
+      uniformTypeId: uniformType.id,
+      uniformTypeName: uniformType.name,
+      sizeId: sizeObj.id,
+      sizeLabel: sizeObj.label,
+      existingStock,
+      method: isAdd ? 'ADD' : 'REPLACE',
+      enteredQty,
+      finalStock,
+      minStock: ledgerRow?.minStock ?? uniformType.minStock ?? 10,
+    });
   }
 
-  return { validRows, errorRows };
+  return {
+    updateRows,
+    errorRows,
+    unchangedCount,
+    addCount: updateRows.filter((r) => r.method === 'ADD').length,
+    replaceCount: updateRows.filter((r) => r.method === 'REPLACE').length,
+  };
+}
+
+/* ========================================================================== */
+/* 2. ISSUE IMPORT EXCEL (6 EXACT COLUMNS + AUTO UNIFORM TYPE MAPPING)        */
+/* ========================================================================== */
+
+export const ISSUE_IMPORT_HEADERS = [
+  'Name',
+  'ID',
+  'Category',
+  'Common Item',
+  'Size',
+  'Quantity',
+];
+
+export async function downloadIssueImportTemplate(state, primaryHex = '#6d28d9') {
+  const workbook = new ExcelJS.Workbook();
+  workbook.creator = state?.settings?.appName || 'UniformVault';
+  workbook.created = new Date();
+
+  const argbPrimary = cleanArgb(primaryHex, '6D28D9');
+  const sheet = workbook.addWorksheet('Issue Import');
+  sheet.views = [{ state: 'frozen', ySplit: 1 }];
+
+  const widths = [24, 16, 18, 18, 12, 12];
+  widths.forEach((w, i) => {
+    sheet.getColumn(i + 1).width = w;
+  });
+
+  const hRow = sheet.getRow(1);
+  hRow.height = 28;
+  ISSUE_IMPORT_HEADERS.forEach((label, i) => {
+    const c = hRow.getCell(i + 1);
+    c.value = label;
+    c.font = { name: 'Calibri', size: 11, bold: true, color: { argb: 'FFFFFFFF' } };
+    c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: argbPrimary } };
+    c.alignment = { vertical: 'middle', horizontal: 'center' };
+    c.border = {
+      top: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+      bottom: { style: 'medium', color: { argb: 'FF94A3B8' } },
+      left: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+      right: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+    };
+  });
+
+  // Build helpful realistic sample rows using live Admin configuration when available
+  const commonById = Object.fromEntries((state?.commonItems || []).map((c) => [c.id, c]));
+  const uniById = Object.fromEntries((state?.uniformTypes || []).map((u) => [u.id, u]));
+  const sizeById = Object.fromEntries((state?.sizes || []).map((s) => [s.id, s]));
+  const activeCat = (state?.categories || []).find((c) => {
+    if (c.active === false) return false;
+    const assigned = normalizeCategoryAssignments(state?.categoryUniformMap?.[c.id]);
+    return assigned.length > 0;
+  });
+
+  let sampleRows = [];
+  if (activeCat) {
+    const assigned = normalizeCategoryAssignments(state?.categoryUniformMap?.[activeCat.id])
+      .map((a) => uniById[a.uniformTypeId])
+      .filter((u) => u && u.active !== false);
+    const firstTwo = assigned.slice(0, 2);
+    firstTwo.forEach((u) => {
+      const ciName = commonById[u.commonItemId]?.name || 'Item';
+      const firstSize = (u.sizeIds || []).map((id) => sizeById[id]?.label).find(Boolean) || 'M';
+      sampleRows.push(['Arun', 'TR101', activeCat.name, ciName, firstSize, 2]);
+    });
+    firstTwo.forEach((u) => {
+      const ciName = commonById[u.commonItemId]?.name || 'Item';
+      const firstSize = (u.sizeIds || []).map((id) => sizeById[id]?.label).find(Boolean) || 'L';
+      sampleRows.push(['Kumar', '', activeCat.name, ciName, firstSize, 2]);
+    });
+  } else {
+    sampleRows = [
+      ['Arun', 'TR101', 'Trainee', 'T-Shirt', 'M', 2],
+      ['Arun', 'TR101', 'Trainee', 'Pant', '32', 2],
+      ['Kumar', '', 'Trainee', 'T-Shirt', 'L', 2],
+      ['Kumar', '', 'Trainee', 'Pant', '34', 2],
+    ];
+  }
+
+  sampleRows.forEach((vals, idx) => {
+    const r = sheet.getRow(idx + 2);
+    r.height = 21;
+    vals.forEach((val, cIdx) => {
+      const cell = r.getCell(cIdx + 1);
+      cell.value = val;
+      cell.font = { name: 'Calibri', size: 10 };
+      cell.alignment = {
+        vertical: 'middle',
+        horizontal: cIdx === 4 || cIdx === 5 ? 'center' : 'left',
+      };
+      cell.border = { bottom: { style: 'thin', color: { argb: 'FFE2E8F0' } } };
+    });
+  });
+
+  // Sheet 2: Live Category -> Common Item -> Uniform Type Auto-Mapping Guide
+  const mapSheet = workbook.addWorksheet('Category Mapping Guide');
+  mapSheet.getRow(1).getCell(1).value = 'Live Category → Common Item → Uniform Type Mapping';
+  mapSheet.getRow(1).getCell(1).font = { name: 'Calibri', size: 13, bold: true, color: { argb: argbPrimary } };
+  mapSheet.mergeCells(1, 1, 1, 4);
+  mapSheet.getRow(2).getCell(1).value =
+    'Leave ID blank for Pending ID entries. Uniform Type is resolved automatically from this table.';
+  mapSheet.getRow(2).getCell(1).font = { name: 'Calibri', size: 9.5, italic: true, color: { argb: 'FF64748B' } };
+  mapSheet.mergeCells(2, 1, 2, 4);
+
+  const mHeader = mapSheet.getRow(4);
+  ['Category', 'Common Item', 'Auto-Resolved Uniform Type', 'Configured Sizes'].forEach((t, i) => {
+    const cell = mHeader.getCell(i + 1);
+    cell.value = t;
+    cell.font = { bold: true, color: { argb: 'FFFFFFFF' } };
+    cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: argbPrimary } };
+  });
+  [20, 18, 28, 34].forEach((w, i) => {
+    mapSheet.getColumn(i + 1).width = w;
+  });
+
+  let mr = 5;
+  (state?.categories || [])
+    .filter((c) => c.active !== false)
+    .forEach((cat) => {
+      const assigned = normalizeCategoryAssignments(state?.categoryUniformMap?.[cat.id]);
+      assigned.forEach(({ uniformTypeId }) => {
+        const u = uniById[uniformTypeId];
+        if (!u || u.active === false) return;
+        const ciName = commonById[u.commonItemId]?.name || '—';
+        const sizesTxt = (u.sizeIds || [])
+          .map((id) => sizeById[id]?.label)
+          .filter(Boolean)
+          .join(', ');
+        mapSheet.getRow(mr).values = [cat.name, ciName, u.name, sizesTxt];
+        mr += 1;
+      });
+    });
+
+  const buffer = await workbook.xlsx.writeBuffer();
+  triggerDownload(buffer, `Issue_Import_Template_${new Date().toISOString().slice(0, 10)}.xlsx`);
+}
+
+export async function parseIssueImportExcel(file, state, inventoryLedger = []) {
+  const buffer = await file.arrayBuffer();
+  const workbook = new ExcelJS.Workbook();
+  await workbook.xlsx.load(buffer);
+
+  const sheet = workbook.worksheets[0];
+  if (!sheet || sheet.rowCount < 2) {
+    throw new Error('The uploaded Excel file is empty or contains no issue rows.');
+  }
+
+  const headerMap = new Map();
+  sheet.getRow(1).eachCell((cell, colNumber) => {
+    headerMap.set(normalizeHeader(cellToString(cell.value)), colNumber);
+  });
+
+  const resolveCol = (aliases, label, required = true) => {
+    for (const key of aliases) {
+      if (headerMap.has(normalizeHeader(key))) {
+        return headerMap.get(normalizeHeader(key));
+      }
+    }
+    if (required) {
+      throw new Error(`Missing required column "${label}". Download the Issue Import Template and try again.`);
+    }
+    return null;
+  };
+
+  const colName = resolveCol(['Name', 'Trainee Name', 'Employee Name', 'Full Name'], 'Name', true);
+  const colId = resolveCol(['ID', 'Trainee ID', 'Employee ID', 'Emp ID'], 'ID', false);
+  const colCategory = resolveCol(['Category', 'Department'], 'Category', true);
+  const colCommon = resolveCol(['Common Item', 'Common Uniform Item', 'Item'], 'Common Item', true);
+  const colSize = resolveCol(['Size', 'Size Label'], 'Size', true);
+  const colQty = resolveCol(['Quantity', 'Qty', 'Count'], 'Quantity', true);
+
+  const catByName = new Map(
+    (state.categories || []).map((c) => [normalizeText(c.name), c])
+  );
+  const commonByName = new Map(
+    (state.commonItems || []).map((c) => [normalizeText(c.name), c])
+  );
+  const uniById = Object.fromEntries((state.uniformTypes || []).map((u) => [u.id, u]));
+  const sizeByLabel = new Map(
+    (state.sizes || []).map((s) => [normalizeText(s.label), s])
+  );
+  const ledgerByKey = new Map(
+    (inventoryLedger || []).map((r) => [stockSkuKey(r.uniformTypeId, r.sizeId), r])
+  );
+
+  const resolvedRows = [];
+  const errorRows = [];
+  const fpParts = [];
+
+  for (let rIdx = 2; rIdx <= sheet.rowCount; rIdx += 1) {
+    const row = sheet.getRow(rIdx);
+    const name = cellToString(row.getCell(colName).value);
+    const employeeId = colId ? cellToString(row.getCell(colId).value) : '';
+    const categoryName = cellToString(row.getCell(colCategory).value);
+    const commonItemName = cellToString(row.getCell(colCommon).value);
+    const sizeLabel = cellToString(row.getCell(colSize).value);
+    const qtyRaw = row.getCell(colQty).value;
+
+    // Skip fully blank rows
+    if (!name && !employeeId && !categoryName && !commonItemName && !sizeLabel && cellToString(qtyRaw) === '') {
+      continue;
+    }
+
+    const rowErrors = [];
+    if (!name) rowErrors.push('Name is mandatory.');
+    if (!categoryName) rowErrors.push('Category is mandatory.');
+    if (!commonItemName) rowErrors.push('Common Item is mandatory.');
+    if (!sizeLabel) rowErrors.push('Size is mandatory.');
+
+    const parsedQty = parsePositiveInt(qtyRaw);
+    if (parsedQty.invalid) rowErrors.push(parsedQty.reason);
+
+    if (rowErrors.length > 0) {
+      errorRows.push({ rowNumber: rIdx, reason: rowErrors.join(' ') });
+      continue;
+    }
+
+    const category = catByName.get(normalizeText(categoryName));
+    if (!category) {
+      errorRows.push({ rowNumber: rIdx, reason: `Unknown Category "${categoryName}".` });
+      continue;
+    }
+    if (category.active === false) {
+      errorRows.push({ rowNumber: rIdx, reason: `Category "${category.name}" is inactive.` });
+      continue;
+    }
+
+    const commonItem = commonByName.get(normalizeText(commonItemName));
+    if (!commonItem) {
+      errorRows.push({ rowNumber: rIdx, reason: `Unknown Common Item "${commonItemName}".` });
+      continue;
+    }
+    if (commonItem.active === false) {
+      errorRows.push({ rowNumber: rIdx, reason: `Common Item "${commonItem.name}" is inactive.` });
+      continue;
+    }
+
+    // Automatic Uniform Type Resolution from Category-to-Uniform mapping
+    const assignments = normalizeCategoryAssignments(state.categoryUniformMap?.[category.id]);
+    const matchingTypes = assignments
+      .map((a) => uniById[a.uniformTypeId])
+      .filter((u) => u && u.active !== false && u.commonItemId === commonItem.id);
+
+    if (matchingTypes.length === 0) {
+      errorRows.push({
+        rowNumber: rIdx,
+        reason: `No Uniform Type assigned under Category "${category.name}" for Common Item "${commonItem.name}". Configure it in Admin Panel → Category Assignment.`,
+      });
+      continue;
+    }
+    if (matchingTypes.length > 1) {
+      const names = matchingTypes.map((u) => u.name).join(', ');
+      errorRows.push({
+        rowNumber: rIdx,
+        reason: `Ambiguous mapping: Category "${category.name}" has multiple Uniform Types (${names}) for Common Item "${commonItem.name}". Keep only one mapped in Admin Panel to auto-resolve.`,
+      });
+      continue;
+    }
+
+    const resolvedUniformType = matchingTypes[0];
+    const sizeObj = sizeByLabel.get(normalizeText(sizeLabel));
+    if (!sizeObj) {
+      errorRows.push({
+        rowNumber: rIdx,
+        reason: `Unknown Size "${sizeLabel}".`,
+      });
+      continue;
+    }
+    if (!(resolvedUniformType.sizeIds || []).includes(sizeObj.id)) {
+      errorRows.push({
+        rowNumber: rIdx,
+        reason: `Size "${sizeObj.label}" is not configured for "${resolvedUniformType.name}".`,
+      });
+      continue;
+    }
+
+    const skuKey = stockSkuKey(resolvedUniformType.id, sizeObj.id);
+    const availableStock = ledgerByKey.get(skuKey)?.availableStock ?? 0;
+
+    fpParts.push(`${name}|${employeeId}|${category.id}|${resolvedUniformType.id}|${sizeObj.id}|${parsedQty.value}`);
+
+    resolvedRows.push({
+      rowNumber: rIdx,
+      name: name.trim(),
+      employeeId: employeeId.trim(),
+      idStatus: employeeId.trim() ? 'ID Assigned' : 'Pending ID',
+      categoryId: category.id,
+      categoryName: category.name,
+      commonItemId: commonItem.id,
+      commonItemName: commonItem.name,
+      uniformTypeId: resolvedUniformType.id,
+      uniformTypeName: resolvedUniformType.name,
+      sizeId: sizeObj.id,
+      sizeLabel: sizeObj.label,
+      quantity: parsedQty.value,
+      skuKey,
+      availableStock,
+    });
+  }
+
+  // Track cumulative demand across the entire upload per SKU
+  const totalDemandBySku = new Map();
+  resolvedRows.forEach((r) => {
+    totalDemandBySku.set(r.skuKey, (totalDemandBySku.get(r.skuKey) || 0) + r.quantity);
+  });
+
+  // Group rows by trainee (ID+Category when ID provided, else Name+Category for Pending ID)
+  const groupMap = new Map();
+  resolvedRows.forEach((r) => {
+    const groupKey = r.employeeId
+      ? `id::${normalizeText(r.employeeId)}::${r.categoryId}`
+      : `pending::${normalizeText(r.name)}::${r.categoryId}`;
+
+    if (!groupMap.has(groupKey)) {
+      groupMap.set(groupKey, {
+        groupKey,
+        employeeName: r.name,
+        employeeId: r.employeeId,
+        idStatus: r.idStatus,
+        categoryId: r.categoryId,
+        categoryName: r.categoryName,
+        rows: [],
+        hasStockIssue: false,
+        nameMismatchWarning: false,
+      });
+    }
+
+    const group = groupMap.get(groupKey);
+    if (r.employeeId && normalizeText(group.employeeName) !== normalizeText(r.name)) {
+      group.nameMismatchWarning = true;
+    }
+
+    const totalSkuRequested = totalDemandBySku.get(r.skuKey) || 0;
+    const rowShort = r.quantity > r.availableStock;
+    const cumulativeShort = totalSkuRequested > r.availableStock;
+
+    let status = 'Ready';
+    if (rowShort) {
+      status = `Insufficient (Avail: ${r.availableStock}, Need: ${r.quantity})`;
+      group.hasStockIssue = true;
+    } else if (cumulativeShort) {
+      status = `Batch Short (Avail: ${r.availableStock}, Total Excel Need: ${totalSkuRequested})`;
+      group.hasStockIssue = true;
+    }
+
+    group.rows.push({
+      ...r,
+      totalSkuRequested,
+      isShort: rowShort || cumulativeShort,
+      status,
+    });
+  });
+
+  const traineeGroups = Array.from(groupMap.values());
+  const insufficientRowCount = resolvedRows.filter((r) => {
+    const tot = totalDemandBySku.get(r.skuKey) || 0;
+    return tot > r.availableStock;
+  }).length;
+  const blockedTraineeCount = traineeGroups.filter((g) => g.hasStockIssue).length;
+  const pendingIdCount = traineeGroups.filter((g) => g.idStatus === 'Pending ID').length;
+  const totalQuantity = resolvedRows.reduce((s, r) => s + r.quantity, 0);
+  const fingerprint = fpParts.length ? generateImportFingerprint(fpParts) : '';
+
+  return {
+    traineeGroups,
+    resolvedRows,
+    errorRows,
+    summary: {
+      totalTrainees: traineeGroups.length,
+      totalUniformEntries: resolvedRows.length,
+      totalQuantity,
+      pendingIdCount,
+      invalidRows: errorRows.length,
+      insufficientRowCount,
+      blockedTraineeCount,
+    },
+    fingerprint,
+  };
+}
+
+/* ========================================================================== */
+/* LEGACY EXPORTS (kept for backwards safety if referenced elsewhere)         */
+/* ========================================================================== */
+export const IMPORT_SCHEMAS = {
+  stock: {
+    title: 'Import Stock Excel',
+    filename: 'Stock_Update_Template.xlsx',
+    columns: [],
+    sampleRows: [],
+  },
+  issues: {
+    title: 'Import Issue Excel',
+    filename: 'Issue_Import_Template.xlsx',
+    columns: [],
+    sampleRows: [],
+  },
+};
+
+export async function downloadImportTemplate(mode = 'stock', primaryHex = '#6d28d9') {
+  if (mode === 'issues') return downloadIssueImportTemplate({}, primaryHex);
+  return downloadStockUpdateTemplate({}, [], primaryHex);
+}
+
+export async function parseExcelImport() {
+  throw new Error('Use parseStockUpdateExcel or parseIssueImportExcel.');
 }
