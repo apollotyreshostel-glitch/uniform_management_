@@ -1224,6 +1224,286 @@ export function AppProvider({ children }) {
     });
   }, []);
 
+  // ---------------- BULK EXCEL IMPORT ----------------
+  const importStockRows = useCallback(
+    (rows = []) => {
+      if (!rows.length) return;
+      let createdMetaCount = 0;
+
+      setState((prev) => {
+        const commonItems = [...prev.commonItems];
+        const uniformTypes = prev.uniformTypes.map((u) => ({ ...u, sizeIds: [...(u.sizeIds || [])] }));
+        const sizes = [...prev.sizes];
+        const stockOpening = [...(prev.stockOpening || [])];
+
+        const findOrCreateCommon = (name) => {
+          const clean = name.trim();
+          const hit = commonItems.find((c) => c.name.toLowerCase() === clean.toLowerCase());
+          if (hit) return hit;
+          const obj = {
+            id: generateId('ci'),
+            name: clean,
+            code: clean.replace(/[^A-Za-z0-9]/g, '').slice(0, 4).toUpperCase() || 'ITM',
+            description: 'Imported via Excel',
+            active: true,
+          };
+          commonItems.push(obj);
+          createdMetaCount += 1;
+          return obj;
+        };
+
+        const findOrCreateSize = (label) => {
+          const clean = label.trim();
+          const hit = sizes.find((s) => s.label.toLowerCase() === clean.toLowerCase());
+          if (hit) return hit;
+          const obj = {
+            id: generateId('sz'),
+            label: clean,
+            group: /^\d+$/.test(clean) ? 'Numeric' : 'General',
+            sortOrder: sizes.length + 1,
+          };
+          sizes.push(obj);
+          createdMetaCount += 1;
+          return obj;
+        };
+
+        const findOrCreateUniform = (commonItemId, name, minStock, purchasePrice) => {
+          const clean = name.trim();
+          const hit = uniformTypes.find(
+            (u) => u.commonItemId === commonItemId && u.name.toLowerCase() === clean.toLowerCase()
+          );
+          if (hit) {
+            if (purchasePrice > 0) hit.purchasePrice = purchasePrice;
+            if (minStock >= 0) hit.minStock = minStock;
+            return hit;
+          }
+          const obj = {
+            id: generateId('ut'),
+            commonItemId,
+            name: clean,
+            code: clean.replace(/[^A-Za-z0-9]/g, '').slice(0, 4).toUpperCase() || 'UNI',
+            purchasePrice: purchasePrice || 0,
+            minStock: minStock ?? 10,
+            unit: 'Pcs',
+            description: 'Imported via Excel',
+            sizeIds: [],
+            active: true,
+          };
+          uniformTypes.push(obj);
+          createdMetaCount += 1;
+          return obj;
+        };
+
+        rows.forEach((r) => {
+          const ci = findOrCreateCommon(r.commonItem);
+          const sz = findOrCreateSize(r.size);
+          const ut = findOrCreateUniform(ci.id, r.uniformType, r.minStock, r.purchasePrice);
+          if (!ut.sizeIds.includes(sz.id)) ut.sizeIds.push(sz.id);
+
+          // Compute exact openingStock so Available = openingStock + arrived - issued === r.availableStock
+          const arrivedQty = prev.stockArrivals
+            .filter((a) => a.uniformTypeId === ut.id && a.sizeId === sz.id)
+            .reduce((s, a) => s + Number(a.quantity || 0), 0);
+          const issuedQty = prev.issues.reduce(
+            (s, iss) =>
+              s +
+              iss.items
+                .filter((it) => it.uniformTypeId === ut.id && it.sizeId === sz.id)
+                .reduce((sum, it) => sum + Number(it.quantity || 0), 0),
+            0
+          );
+          const nextOpening = Math.max(0, Number(r.availableStock) || 0) - arrivedQty + issuedQty;
+
+          const oIdx = stockOpening.findIndex(
+            (o) => o.uniformTypeId === ut.id && o.sizeId === sz.id
+          );
+          if (oIdx >= 0) {
+            stockOpening[oIdx] = {
+              ...stockOpening[oIdx],
+              openingStock: nextOpening,
+              minStockOverride: r.minStock,
+            };
+          } else {
+            stockOpening.push({
+              uniformTypeId: ut.id,
+              sizeId: sz.id,
+              openingStock: nextOpening,
+              minStockOverride: r.minStock,
+            });
+          }
+        });
+
+        return {
+          ...prev,
+          commonItems,
+          uniformTypes,
+          sizes,
+          stockOpening,
+          activityLogs: withLog(
+            prev,
+            'Excel Stock Import',
+            'Stock',
+            `Imported ${rows.length} stock row(s) from Excel${createdMetaCount ? ` (${createdMetaCount} new catalog items created)` : ''}`
+          ),
+        };
+      });
+
+      notify(`Imported ${rows.length} stock row(s) from Excel`);
+    },
+    [notify]
+  );
+
+  const importIssueRows = useCallback(
+    (rows = []) => {
+      if (!rows.length) return;
+
+      setState((prev) => {
+        const categories = [...prev.categories];
+        const commonItems = [...prev.commonItems];
+        const uniformTypes = prev.uniformTypes.map((u) => ({ ...u, sizeIds: [...(u.sizeIds || [])] }));
+        const sizes = [...prev.sizes];
+        const categoryUniformMap = { ...prev.categoryUniformMap };
+        const actor = prev.users.find((u) => u.id === prev.activeUserId)?.name || 'Super Admin';
+
+        const findOrCreateCat = (name) => {
+          const clean = name.trim();
+          const hit = categories.find((c) => c.name.toLowerCase() === clean.toLowerCase());
+          if (hit) return hit;
+          const obj = {
+            id: generateId('cat'),
+            name: clean,
+            code: clean.replace(/[^A-Za-z0-9]/g, '').slice(0, 4).toUpperCase() || 'CAT',
+            description: 'Imported via Excel',
+            active: true,
+          };
+          categories.push(obj);
+          categoryUniformMap[obj.id] = [];
+          return obj;
+        };
+
+        const findOrCreateCommon = (name) => {
+          const clean = name.trim();
+          const hit = commonItems.find((c) => c.name.toLowerCase() === clean.toLowerCase());
+          if (hit) return hit;
+          const obj = {
+            id: generateId('ci'),
+            name: clean,
+            code: clean.replace(/[^A-Za-z0-9]/g, '').slice(0, 4).toUpperCase() || 'ITM',
+            description: 'Imported via Excel',
+            active: true,
+          };
+          commonItems.push(obj);
+          return obj;
+        };
+
+        const findOrCreateSize = (label) => {
+          const clean = label.trim();
+          const hit = sizes.find((s) => s.label.toLowerCase() === clean.toLowerCase());
+          if (hit) return hit;
+          const obj = {
+            id: generateId('sz'),
+            label: clean,
+            group: /^\d+$/.test(clean) ? 'Numeric' : 'General',
+            sortOrder: sizes.length + 1,
+          };
+          sizes.push(obj);
+          return obj;
+        };
+
+        const findOrCreateUniform = (commonItemId, name) => {
+          const clean = name.trim();
+          const hit = uniformTypes.find(
+            (u) => u.commonItemId === commonItemId && u.name.toLowerCase() === clean.toLowerCase()
+          );
+          if (hit) return hit;
+          const obj = {
+            id: generateId('ut'),
+            commonItemId,
+            name: clean,
+            code: clean.replace(/[^A-Za-z0-9]/g, '').slice(0, 4).toUpperCase() || 'UNI',
+            purchasePrice: 0,
+            minStock: 10,
+            unit: 'Pcs',
+            description: 'Imported via Excel',
+            sizeIds: [],
+            active: true,
+          };
+          uniformTypes.push(obj);
+          return obj;
+        };
+
+        // Group rows by Date + Name + ID + Category into one consolidated issue transaction
+        const grouped = new Map();
+        rows.forEach((r) => {
+          const cat = findOrCreateCat(r.category);
+          const ci = findOrCreateCommon(r.commonItem);
+          const sz = findOrCreateSize(r.size);
+          const ut = findOrCreateUniform(ci.id, r.uniformType);
+          if (!ut.sizeIds.includes(sz.id)) ut.sizeIds.push(sz.id);
+
+          // Ensure mapping exists so Uniform Dashboard category section includes it
+          const existingMap = normalizeCategoryAssignments(categoryUniformMap[cat.id]);
+          if (!existingMap.some((e) => e.uniformTypeId === ut.id)) {
+            categoryUniformMap[cat.id] = [...existingMap, { uniformTypeId: ut.id, qtyPerPerson: 1 }];
+          }
+
+          const gKey = `${r.date}__${r.name.trim().toLowerCase()}__${(r.employeeId || '').trim().toLowerCase()}__${cat.id}`;
+          if (!grouped.has(gKey)) {
+            const cleanId = (r.employeeId || '').trim();
+            grouped.set(gKey, {
+              employeeName: r.name.trim(),
+              employeeId: cleanId,
+              idStatus: cleanId ? 'ID Assigned' : 'Pending ID',
+              categoryId: cat.id,
+              issueDate: r.date,
+              issuedBy: actor,
+              remarks: (r.remarks || '').trim(),
+              items: [],
+            });
+          }
+          grouped.get(gKey).items.push({
+            commonItemId: ci.id,
+            uniformTypeId: ut.id,
+            sizeId: sz.id,
+            quantity: r.quantity,
+            isSpecial: false,
+          });
+        });
+
+        const newIssues = [];
+        let seq = prev.issues.length;
+        grouped.forEach((entry) => {
+          const refNo = generateRefNo('ISS', seq);
+          seq += 1;
+          newIssues.push({
+            id: generateId('iss'),
+            refNo,
+            ...entry,
+          });
+        });
+
+        return {
+          ...prev,
+          categories,
+          commonItems,
+          uniformTypes,
+          sizes,
+          categoryUniformMap,
+          issues: [...newIssues, ...prev.issues],
+          activityLogs: withLog(
+            prev,
+            'Excel Issue Import',
+            'Issue',
+            `Imported ${newIssues.length} issue transaction(s) (${rows.length} line items) from Excel`
+          ),
+        };
+      });
+
+      notify(`Imported ${rows.length} issued item row(s) from Excel`);
+    },
+    [notify]
+  );
+
   // ---------------- RESET DEMO DATA ----------------
   const resetDemoData = useCallback(async () => {
     if (IS_API_CONFIGURED && hydratedFromApiRef.current) {
@@ -1304,6 +1584,8 @@ export function AppProvider({ children }) {
     updateUniformSizes,
     toggleCategoryUniformType,
     updateCategoryQtyPerPerson,
+    importStockRows,
+    importIssueRows,
     resetDemoData,
   };
 

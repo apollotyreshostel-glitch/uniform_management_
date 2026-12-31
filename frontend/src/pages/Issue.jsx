@@ -11,12 +11,14 @@ import {
   Clock,
   Sparkles,
   UserPlus,
+  Upload,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { usePermissions } from '../hooks/usePermissions';
 import { Badge, ConfirmDialog, EmptyState, Modal, Pagination } from '../components/ui/Primitives';
 import { AccessDenied } from '../components/ui/Feedback';
 import { IssueSlipModal } from '../components/shared/IssueSlipModal';
+import { ExcelImportModal } from '../components/shared/ExcelImportModal';
 import { formatDate, todayISO, isDateInRange } from '../utils/formatters';
 import { stockSkuKey } from '../utils/inventory';
 
@@ -44,6 +46,7 @@ export function IssuePage() {
     createIssue,
     updateIssueEmployeeId,
     deleteIssue,
+    importIssueRows,
   } = useApp();
   const { canView, canCreate, canEdit, canDelete, canExport } = usePermissions('issue');
 
@@ -78,6 +81,7 @@ export function IssuePage() {
   const [deleteTarget, setDeleteTarget] = useState(null);
   const [assignModalIssue, setAssignModalIssue] = useState(null);
   const [assignIdInput, setAssignIdInput] = useState('');
+  const [importOpen, setImportOpen] = useState(false);
 
   const effectiveCategoryId = activeCategories.some((c) => c.id === categoryId)
     ? categoryId
@@ -387,6 +391,14 @@ export function IssuePage() {
               </p>
             </div>
             <div className="flex items-center gap-4 text-xs">
+              <button
+                type="button"
+                onClick={() => setImportOpen(true)}
+                className="btn-secondary !py-1.5 !px-3 !text-xs"
+              >
+                <Upload className="w-3.5 h-3.5 text-emerald-600" />
+                Import Excel
+              </button>
               <div className="text-right">
                 <span className="text-slate-500 block">Selected Types</span>
                 <span className="font-bold text-slate-900 dark:text-white text-sm">
@@ -1092,6 +1104,13 @@ export function IssuePage() {
         title="Delete Issue Record"
         message={`Delete ${deleteTarget?.refNo} for ${deleteTarget?.employeeName}? All issued quantities will be automatically restored to available stock.`}
         confirmLabel="Delete & Restore Stock"
+      />
+
+      <ExcelImportModal
+        open={importOpen}
+        onClose={() => setImportOpen(false)}
+        mode="issues"
+        onImport={importIssueRows}
       />
     </div>
   );

@@ -7,11 +7,13 @@ import {
   Edit3,
   History,
   FilePenLine,
+  Upload,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { usePermissions } from '../hooks/usePermissions';
 import { Badge, KpiCard, Modal, Pagination, EmptyState } from '../components/ui/Primitives';
 import { AccessDenied } from '../components/ui/Feedback';
+import { ExcelImportModal } from '../components/shared/ExcelImportModal';
 import { formatCurrency, formatDate, formatDateTime, formatNumber, todayISO } from '../utils/formatters';
 
 export function StockPage() {
@@ -26,6 +28,7 @@ export function StockPage() {
     getSizesForUniform,
     addStockArrival,
     editStockManual,
+    importStockRows,
   } = useApp();
   const { canView, canCreate, canEdit } = usePermissions('stock');
 
@@ -52,6 +55,7 @@ export function StockPage() {
 
   // Manual Edit Stock Modal
   const [editModalOpen, setEditModalOpen] = useState(false);
+  const [importOpen, setImportOpen] = useState(false);
   const [editForm, setEditForm] = useState({
     commonItemId: '',
     uniformTypeId: '',
@@ -250,6 +254,15 @@ export function StockPage() {
             Inventory Actions
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            {canCreate && (
+              <button
+                type="button"
+                onClick={() => setImportOpen(true)}
+                className="btn-secondary !py-2 !text-xs"
+              >
+                <Upload className="w-4 h-4 text-emerald-600" /> Import Excel
+              </button>
+            )}
             {canCreate && (
               <button
                 type="button"
@@ -773,6 +786,13 @@ export function StockPage() {
           </div>
         </form>
       </Modal>
+
+      <ExcelImportModal
+        open={importOpen}
+        onClose={() => setImportOpen(false)}
+        mode="stock"
+        onImport={importStockRows}
+      />
     </div>
   );
 }
