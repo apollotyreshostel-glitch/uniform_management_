@@ -13,7 +13,9 @@ export function formatNumber(value = 0) {
 
 export function formatDate(dateStr) {
   if (!dateStr) return '—';
-  const d = new Date(dateStr);
+  const s = String(dateStr).trim();
+  const pure = s.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  const d = pure ? new Date(Number(pure[1]), Number(pure[2]) - 1, Number(pure[3])) : new Date(s);
   if (Number.isNaN(d.getTime())) return dateStr;
   return d.toLocaleDateString('en-IN', {
     day: '2-digit',

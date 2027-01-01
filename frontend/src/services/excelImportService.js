@@ -45,19 +45,50 @@ function cleanArgb(hex, fallback = '6D28D9') {
 }
 
 function todayISO() {
-  return new Date().toISOString().slice(0, 10);
+  const d = new Date();
+  const tzOffset = d.getTimezoneOffset() * 60000;
+  return new Date(d.getTime() - tzOffset).toISOString().slice(0, 10);
+}
+
+function dateObjToISO(d) {
+  // ExcelJS parses Excel date cells as UTC midnight (00:00:00.000Z).
+  // Read UTC parts for exact UTC midnight, local parts otherwise (prevents IST off-by-1 day).
+  const isUtcMidnight =
+    d.getUTCHours() === 0 && d.getUTCMinutes() === 0 && d.getUTCSeconds() === 0;
+  const y = isUtcMidnight ? d.getUTCFullYear() : d.getFullYear();
+  const m = String((isUtcMidnight ? d.getUTCMonth() : d.getMonth()) + 1).padStart(2, '0');
+  const day = String(isUtcMidnight ? d.getUTCDate() : d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+function excelSerialToISO(serial) {
+  // Excel 1900 epoch (with Lotus 1-2-3 leap year bug offset)
+  const utcDays = Math.floor(serial - 25569);
+  const dt = new Date(utcDays * 86400 * 1000);
+  if (Number.isNaN(dt.getTime())) return null;
+  return dateObjToISO(dt);
 }
 
 /**
- * Parses Excel date cells, YYYY-MM-DD, DD-MM-YYYY, or DD/MM/YYYY.
+ * Parses Excel date cells, Excel serial numbers, YYYY-MM-DD, DD-MM-YYYY, or DD/MM/YYYY.
  * Blank returns { empty: true, value: defaultDate }.
  * Invalid non-blank returns { empty: false, invalid: true, reason }.
  */
 function parseOptionalDate(raw, defaultDate = todayISO()) {
-  if (raw instanceof Date && !Number.isNaN(raw.getTime())) {
-    return { empty: false, invalid: false, value: raw.toISOString().slice(0, 10) };
+  const unwrapped =
+    raw && typeof raw === 'object' && !(raw instanceof Date) && raw.result !== undefined
+      ? raw.result
+      : raw;
+
+  if (unwrapped instanceof Date && !Number.isNaN(unwrapped.getTime())) {
+    return { empty: false, invalid: false, value: dateObjToISO(unwrapped) };
   }
-  const s = cellToString(raw);
+  if (typeof unwrapped === 'number' && unwrapped > 20000 && unwrapped < 80000) {
+    const iso = excelSerialToISO(unwrapped);
+    if (iso) return { empty: false, invalid: false, value: iso };
+  }
+
+  const s = cellToString(unwrapped);
   if (s === '') {
     return { empty: true, invalid: false, value: defaultDate };
   }
@@ -68,7 +99,7 @@ function parseOptionalDate(raw, defaultDate = todayISO()) {
     }
     return { empty: false, invalid: true, reason: `Invalid Date "${s}". Use YYYY-MM-DD or DD-MM-YYYY.` };
   }
-  const m = s.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{4})$/);
+  const m = s.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})$/);
   if (m) {
     const [, dd, mm, yyyy] = m;
     const iso = `${yyyy}-${mm.padStart(2, '0')}-${dd.padStart(2, '0')}`;
@@ -80,7 +111,7 @@ function parseOptionalDate(raw, defaultDate = todayISO()) {
   }
   const parsed = new Date(s);
   if (!Number.isNaN(parsed.getTime())) {
-    return { empty: false, invalid: false, value: parsed.toISOString().slice(0, 10) };
+    return { empty: false, invalid: false, value: dateObjToISO(parsed) };
   }
   return { empty: false, invalid: true, reason: `Invalid Date "${s}". Use YYYY-MM-DD or DD-MM-YYYY.` };
 }
@@ -222,7 +253,7 @@ export async function downloadStockUpdateTemplate(state, inventoryLedger = [], p
       recentArrival,
       '', // Quantity To Add (editable)
       '', // Replace With Total Stock (editable)
-      '', // Date (optional, blank = today YYYY-MM-DD)
+      '', // Date (REQUIRED for every updated row — YYYY-MM-DD or DD-MM-YYYY)
     ];
 
     values.forEach((val, cIdx) => {
@@ -282,7 +313,7 @@ export async function downloadStockUpdateTemplate(state, inventoryLedger = [], p
     ['Columns 1 to 6 (Reference)', 'Do NOT edit Common Uniform Item, Uniform Type, Size, Current Available Stock, or Recent Stock Arrival.'],
     ['Method 1 — Quantity To Add', 'Enter a whole number (≥ 0) to ADD to existing stock. Example: Existing 100 + Add 50 = 150.'],
     ['Method 2 — Replace With Total Stock', 'Enter a whole number (≥ 0) to REPLACE existing total stock. Example: Existing 100, Replace 180 = 180.'],
-    ['Date (Optional)', 'Use YYYY-MM-DD or DD-MM-YYYY (e.g. 2026-12-31). If left blank, today\'s date is used automatically.'],
+    ['Date (Required for Updates)', 'Enter the exact update date in YYYY-MM-DD or DD-MM-YYYY format (e.g. 2026-12-31). Stock is recorded strictly on the date you enter.'],
     ['Leave Both Blank', 'Rows where both update columns are blank will remain UNCHANGED.'],
     ['Important Rules', 'Do NOT fill both "Quantity To Add" and "Replace With Total Stock" in the same row. Negative numbers & duplicate rows are rejected.'],
     ['Zero Stock Allowed', 'Entering 0 under "Replace With Total Stock" sets available stock to 0.'],
@@ -344,7 +375,7 @@ export async function parseStockUpdateExcel(file, state, inventoryLedger = []) {
     ['Replace With Total Stock', 'Replace Total Stock', 'Replace Stock', 'New Total Stock'],
     'Replace With Total Stock'
   );
-  const colDate = resolveCol(['Date', 'Update Date', 'Arrival Date'], 'Date', false);
+  const colDate = resolveCol(['Date', 'Update Date', 'Arrival Date', 'Stock Date'], 'Date', true);
 
   const commonByName = new Map(
     (state.commonItems || []).map((c) => [normalizeText(c.name), c])
@@ -463,7 +494,14 @@ export async function parseStockUpdateExcel(file, state, inventoryLedger = []) {
       continue;
     }
 
-    const parsedDate = parseOptionalDate(dateRaw);
+    const parsedDate = parseOptionalDate(dateRaw, '');
+    if (parsedDate.empty) {
+      errorRows.push({
+        rowNumber: rIdx,
+        reason: `Date is required for ${uniformType.name} (${sizeObj.label}). Enter the exact stock update date (YYYY-MM-DD or DD-MM-YYYY).`,
+      });
+      continue;
+    }
     if (parsedDate.invalid) {
       errorRows.push({
         rowNumber: rIdx,

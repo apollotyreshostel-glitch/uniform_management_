@@ -1577,7 +1577,7 @@ export function AppProvider({ children }) {
                 uniformTypeId: r.uniformTypeId,
                 sizeId: r.sizeId,
                 quantity: r.enteredQty,
-                date: r.date || today,
+                date: r.date,
                 receivedBy: actor,
                 remarks: `Excel Stock Update (${batchTag})`,
               });
@@ -1605,8 +1605,9 @@ export function AppProvider({ children }) {
               newAvailable: Math.max(0, Number(r.enteredQty)),
               previousMinStock: r.minStock ?? 10,
               newMinStock: r.minStock ?? 10,
+              date: r.date,
               editedBy: actor,
-              editedAt: r.date ? `${r.date}T12:00:00.000Z` : new Date().toISOString(),
+              editedAt: `${r.date}T12:00:00.000Z`,
               remarks: `Excel Replace (${batchTag})`,
             });
           }

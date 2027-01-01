@@ -145,7 +145,7 @@ export function StockImportModal({ open, onClose }) {
                 }`}
               >
                 {i + 1}. {h}
-                {i === 8 && <span className="ml-1 font-normal opacity-75">(Optional)</span>}
+                {i === 8 && <span className="ml-0.5 text-rose-500">*</span>}
               </span>
             ))}
           </div>
@@ -169,7 +169,7 @@ export function StockImportModal({ open, onClose }) {
             </div>
           </div>
           <p className="text-[10px] text-slate-500">
-            Leave both update columns blank to keep a row unchanged. Never fill both columns in the same row. Optional <strong>Date</strong> accepts YYYY-MM-DD / DD-MM-YYYY (blank uses today). Negative numbers & duplicate rows are rejected.
+            Leave both update columns blank to keep a row unchanged. Never fill both columns in the same row. <strong>Date *</strong> is required for every updated row (YYYY-MM-DD or DD-MM-YYYY) — stock updates strictly on that exact date. Negative numbers & duplicate rows are rejected.
           </p>
         </div>
 

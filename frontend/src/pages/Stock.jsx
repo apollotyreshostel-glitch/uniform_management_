@@ -528,7 +528,9 @@ export function StockPage() {
                 {pagedEdits.length ? (
                   pagedEdits.map((ed) => (
                     <tr key={ed.id} className="hover:bg-slate-50/70 dark:hover:bg-[#1e1a30]/50">
-                      <td className="px-4 py-3 whitespace-nowrap text-slate-500">{formatDateTime(ed.editedAt)}</td>
+                      <td className="px-4 py-3 whitespace-nowrap text-slate-500">
+                        {ed.date ? formatDate(ed.date) : formatDateTime(ed.editedAt)}
+                      </td>
                       <td className="px-4 py-3 font-semibold text-slate-900 dark:text-white">
                         {uniformMap[ed.uniformTypeId]?.name || '—'}
                       </td>
