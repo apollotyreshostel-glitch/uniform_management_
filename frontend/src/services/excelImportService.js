@@ -710,7 +710,7 @@ export async function parseIssueImportExcel(file, state, inventoryLedger = []) {
   };
 
   const colDate = resolveCol(['Date', 'Issue Date'], 'Date', false);
-  const colName = resolveCol(['Name', 'Trainee Name', 'Employee Name', 'Full Name'], 'Name', true);
+  const colName = resolveCol(['Name', 'Trainee Name', 'Employee Name', 'Full Name'], 'Name', false);
   const colId = resolveCol(['ID', 'Trainee ID', 'Employee ID', 'Emp ID'], 'ID', false);
   const colCategory = resolveCol(['Category', 'Department'], 'Category', true);
   const colCommon = resolveCol(['Common Item', 'Common Uniform Item', 'Item'], 'Common Item', true);
@@ -738,7 +738,7 @@ export async function parseIssueImportExcel(file, state, inventoryLedger = []) {
   for (let rIdx = 2; rIdx <= sheet.rowCount; rIdx += 1) {
     const row = sheet.getRow(rIdx);
     const dateRaw = colDate ? row.getCell(colDate).value : '';
-    const name = cellToString(row.getCell(colName).value);
+    const name = colName ? cellToString(row.getCell(colName).value) : '';
     const employeeId = colId ? cellToString(row.getCell(colId).value) : '';
     const categoryName = cellToString(row.getCell(colCategory).value);
     const commonItemName = cellToString(row.getCell(colCommon).value);
@@ -753,7 +753,6 @@ export async function parseIssueImportExcel(file, state, inventoryLedger = []) {
     const rowErrors = [];
     const parsedDate = parseOptionalDate(dateRaw);
     if (parsedDate.invalid) rowErrors.push(parsedDate.reason);
-    if (!name) rowErrors.push('Name is mandatory.');
     if (!categoryName) rowErrors.push('Category is mandatory.');
     if (!commonItemName) rowErrors.push('Common Item is mandatory.');
     if (!sizeLabel) rowErrors.push('Size is mandatory.');
@@ -861,7 +860,9 @@ export async function parseIssueImportExcel(file, state, inventoryLedger = []) {
   resolvedRows.forEach((r) => {
     const groupKey = r.employeeId
       ? `id::${normalizeText(r.employeeId)}::${r.categoryId}::${r.date}`
-      : `pending::${normalizeText(r.name)}::${r.categoryId}::${r.date}`;
+      : r.name
+      ? `pending::${normalizeText(r.name)}::${r.categoryId}::${r.date}`
+      : `unnamed::row_${r.rowNumber}::${r.categoryId}::${r.date}`;
 
     if (!groupMap.has(groupKey)) {
       groupMap.set(groupKey, {

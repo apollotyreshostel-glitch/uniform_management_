@@ -496,12 +496,13 @@ export function TraineeHistoryPage() {
                 <div className="p-5 sm:p-6 bg-gradient-to-r from-brand-700 via-brand-600 to-indigo-700 text-white flex flex-col lg:flex-row lg:items-center justify-between gap-4">
                   <div className="flex items-start gap-4">
                     <div className="w-12 h-12 rounded-2xl bg-white/15 border border-white/25 flex items-center justify-center text-lg font-extrabold shrink-0">
-                      {traineeProfile.employeeName
+                      {(traineeProfile.employeeName || '?')
                         .split(' ')
+                        .filter(Boolean)
                         .map((p) => p[0])
                         .join('')
                         .slice(0, 2)
-                        .toUpperCase()}
+                        .toUpperCase() || '?'}
                     </div>
                     <div className="space-y-1">
                       <div className="flex flex-wrap items-center gap-2">

@@ -1,9 +1,14 @@
 import React, { useState, useMemo } from 'react';
-import { Plus, Edit3, Trash2, Check, Layers, Package, Shirt, Ruler, Link2 } from 'lucide-react';
+import { Plus, Edit3, Trash2, Check, Layers, Package, Shirt, Ruler, Link2, History, Calendar } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { Badge, Modal, ConfirmDialog } from '../ui/Primitives';
-import { normalizeCategoryAssignments } from '../../utils/inventory';
-import { formatCurrency } from '../../utils/formatters';
+import {
+  normalizeCategoryAssignments,
+  getCurrentUniformPrice,
+  sortPriceHistory,
+  upsertPriceHistoryRule,
+} from '../../utils/inventory';
+import { formatCurrency, formatDate, todayISO } from '../../utils/formatters';
 
 /* ---------------- CATEGORIES ---------------- */
 export function CategoriesTab({ canCreate, canEdit, canDelete }) {
@@ -290,6 +295,15 @@ export function UniformsTab({ canCreate, canEdit, canDelete }) {
   const [filterCommon, setFilterCommon] = useState('All');
   const [modalOpen, setModalOpen] = useState(false);
   const [delUni, setDelUni] = useState(null);
+  const [priceModalUniId, setPriceModalUniId] = useState(null);
+  const [priceRuleForm, setPriceRuleForm] = useState({
+    price: '',
+    effectiveFrom: todayISO(),
+    effectiveTo: '',
+    note: '',
+  });
+  const [priceRuleError, setPriceRuleError] = useState('');
+  const priceModalUni = state.uniformTypes.find((u) => u.id === priceModalUniId) || null;
   const [form, setForm] = useState({
     id: null,
     commonItemId: state.commonItems[0]?.id || '',
@@ -381,7 +395,31 @@ export function UniformsTab({ canCreate, canEdit, canDelete }) {
                   <div className="font-semibold text-slate-900 dark:text-white">{u.name}</div>
                   <div className="text-[10px] text-slate-400 font-mono">{u.code} · {u.unit}</div>
                 </td>
-                <td className="px-4 py-3 text-right font-semibold">{formatCurrency(u.purchasePrice, currency)}</td>
+                <td className="px-4 py-3 text-right">
+                  <div className="inline-flex items-center justify-end gap-1.5">
+                    <span className="font-semibold">
+                      {formatCurrency(getCurrentUniformPrice(u), currency)}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPriceModalUniId(u.id);
+                        setPriceRuleForm({
+                          price: getCurrentUniformPrice(u) || '',
+                          effectiveFrom: todayISO(),
+                          effectiveTo: '',
+                          note: '',
+                        });
+                        setPriceRuleError('');
+                      }}
+                      title="Manage Date-Range Price History"
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[10px] font-semibold border border-brand-200 dark:border-brand-800/60 bg-brand-50/70 dark:bg-brand-900/30 text-brand-700 dark:text-brand-300 hover:bg-brand-100 transition"
+                    >
+                      <History className="w-3 h-3" />
+                      {(u.priceHistory || []).length || 1}
+                    </button>
+                  </div>
+                </td>
                 <td className="px-4 py-3 text-right">{u.minStock}</td>
                 <td className="px-4 py-3">
                   <div className="flex flex-wrap gap-1 max-w-[260px]">
@@ -518,6 +556,217 @@ export function UniformsTab({ canCreate, canEdit, canDelete }) {
             Active
           </label>
         </form>
+      </Modal>
+
+      {/* Date-Range Price History Modal */}
+      <Modal
+        open={Boolean(priceModalUni)}
+        onClose={() => setPriceModalUniId(null)}
+        title={`Price History — ${priceModalUni?.name || ''}`}
+        subtitle="Set effective date ranges so updating the latest price NEVER changes old reports. Leave Effective To blank to keep a price active until the next new price is set."
+        size="lg"
+        footer={
+          <button type="button" className="btn-secondary" onClick={() => setPriceModalUniId(null)}>
+            Close
+          </button>
+        }
+      >
+        {priceModalUni && (
+          <div className="space-y-5">
+            {canEdit && (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  setPriceRuleError('');
+                  const pNum = Number(priceRuleForm.price);
+                  if (!Number.isFinite(pNum) || pNum < 0) {
+                    setPriceRuleError('Enter a valid price ≥ 0.');
+                    return;
+                  }
+                  if (!priceRuleForm.effectiveFrom) {
+                    setPriceRuleError('Effective From date is required.');
+                    return;
+                  }
+                  if (
+                    priceRuleForm.effectiveTo &&
+                    priceRuleForm.effectiveTo < priceRuleForm.effectiveFrom
+                  ) {
+                    setPriceRuleError('Effective To date cannot be earlier than Effective From date.');
+                    return;
+                  }
+                  // Seed baseline entry if priceHistory was empty so previous price stays preserved!
+                  let baseHistory = Array.isArray(priceModalUni.priceHistory)
+                    ? [...priceModalUni.priceHistory]
+                    : [];
+                  if (baseHistory.length === 0 && Number(priceModalUni.purchasePrice) > 0) {
+                    baseHistory.push({
+                      id: `ph_init_${Date.now().toString(36)}`,
+                      price: Number(priceModalUni.purchasePrice),
+                      effectiveFrom: '2000-01-01',
+                      effectiveTo: null,
+                      note: 'Initial base price',
+                    });
+                  }
+                  const nextHistory = upsertPriceHistoryRule(baseHistory, {
+                    price: pNum,
+                    effectiveFrom: priceRuleForm.effectiveFrom,
+                    effectiveTo: priceRuleForm.effectiveTo || null,
+                    note: priceRuleForm.note,
+                  });
+                  const updatedUni = {
+                    ...priceModalUni,
+                    priceHistory: nextHistory,
+                    purchasePrice: getCurrentUniformPrice({
+                      ...priceModalUni,
+                      priceHistory: nextHistory,
+                    }),
+                  };
+                  saveUniformType(updatedUni);
+                  setPriceRuleForm({
+                    price: '',
+                    effectiveFrom: todayISO(),
+                    effectiveTo: '',
+                    note: '',
+                  });
+                }}
+                className="rounded-2xl border border-brand-200/70 dark:border-brand-800/50 bg-brand-50/40 dark:bg-brand-900/15 p-4 space-y-3"
+              >
+                <p className="text-xs font-bold text-brand-900 dark:text-brand-200 flex items-center gap-1.5">
+                  <Calendar className="w-3.5 h-3.5" /> Add New Price Range
+                </p>
+                {priceRuleError && (
+                  <p className="text-[11px] font-medium text-rose-600 dark:text-rose-400">
+                    {priceRuleError}
+                  </p>
+                )}
+                <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+                  <div>
+                    <label className="block text-[11px] font-semibold mb-1">Price ({currency}) *</label>
+                    <input
+                      type="number"
+                      min={0}
+                      step="any"
+                      required
+                      value={priceRuleForm.price}
+                      onChange={(e) => setPriceRuleForm((p) => ({ ...p, price: e.target.value }))}
+                      placeholder="e.g. 420"
+                      className="input-base !py-1.5 !text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold mb-1">Effective From *</label>
+                    <input
+                      type="date"
+                      required
+                      value={priceRuleForm.effectiveFrom}
+                      onChange={(e) => setPriceRuleForm((p) => ({ ...p, effectiveFrom: e.target.value }))}
+                      className="input-base !py-1.5 !text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold mb-1">Effective To (Optional)</label>
+                    <input
+                      type="date"
+                      value={priceRuleForm.effectiveTo}
+                      onChange={(e) => setPriceRuleForm((p) => ({ ...p, effectiveTo: e.target.value }))}
+                      className="input-base !py-1.5 !text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold mb-1">Note (Optional)</label>
+                    <input
+                      type="text"
+                      value={priceRuleForm.note}
+                      onChange={(e) => setPriceRuleForm((p) => ({ ...p, note: e.target.value }))}
+                      placeholder="e.g. New vendor rate"
+                      className="input-base !py-1.5 !text-xs"
+                    />
+                  </div>
+                </div>
+                <div className="flex items-center justify-between gap-2 pt-1">
+                  <span className="text-[10px] text-slate-500">
+                    Leave <strong>Effective To</strong> blank so it remains active until the next new price is set.
+                  </span>
+                  <button type="submit" className="btn-primary !py-1.5 !px-3.5 !text-xs">
+                    <Plus className="w-3.5 h-3.5" /> Save Price Rule
+                  </button>
+                </div>
+              </form>
+            )}
+
+            <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-[#2e2948]">
+              <table className="w-full text-xs">
+                <thead className="table-header">
+                  <tr>
+                    <th className="px-4 py-2.5 text-right">Price</th>
+                    <th className="px-4 py-2.5 text-left">Effective From</th>
+                    <th className="px-4 py-2.5 text-left">Effective To</th>
+                    <th className="px-4 py-2.5 text-left">Note</th>
+                    <th className="px-4 py-2.5 text-right w-16">Delete</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-[#26213c]">
+                  {sortPriceHistory(priceModalUni.priceHistory || []).length === 0 ? (
+                    <tr>
+                      <td colSpan={5} className="px-4 py-5 text-center text-slate-400">
+                        Currently using flat base price:{' '}
+                        <strong className="text-slate-700 dark:text-slate-200">
+                          {formatCurrency(priceModalUni.purchasePrice, currency)}
+                        </strong>
+                        . Add a new price range above whenever your price changes!
+                      </td>
+                    </tr>
+                  ) : (
+                    sortPriceHistory(priceModalUni.priceHistory || []).map((rule) => (
+                      <tr key={rule.id}>
+                        <td className="px-4 py-2.5 text-right font-bold text-slate-900 dark:text-white">
+                          {formatCurrency(rule.price, currency)}
+                        </td>
+                        <td className="px-4 py-2.5 whitespace-nowrap">
+                          {formatDate(rule.effectiveFrom)}
+                        </td>
+                        <td className="px-4 py-2.5 whitespace-nowrap">
+                          {rule.effectiveTo ? (
+                            formatDate(rule.effectiveTo)
+                          ) : (
+                            <Badge variant="success">Active until next price</Badge>
+                          )}
+                        </td>
+                        <td className="px-4 py-2.5 text-slate-500">{rule.note || '—'}</td>
+                        <td className="px-4 py-2.5 text-right">
+                          {canEdit && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const nextHistory = (priceModalUni.priceHistory || []).filter(
+                                  (r) => r.id !== rule.id
+                                );
+                                saveUniformType({
+                                  ...priceModalUni,
+                                  priceHistory: nextHistory,
+                                  purchasePrice: nextHistory.length
+                                    ? getCurrentUniformPrice({
+                                        ...priceModalUni,
+                                        priceHistory: nextHistory,
+                                      })
+                                    : priceModalUni.purchasePrice,
+                                });
+                              }}
+                              className="p-1 text-slate-400 hover:text-rose-600"
+                              title="Remove price rule"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
       </Modal>
 
       <ConfirmDialog

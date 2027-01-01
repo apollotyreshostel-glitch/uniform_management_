@@ -106,7 +106,19 @@ const commonItemSchema = new mongoose.Schema(
   baseOptions
 );
 
-/* ---------- 7. Uniform Types (Hierarchy Level 2) ---------- */
+/* ---------- 7. Uniform Types (Hierarchy Level 2 + Date-Range Price History) ---------- */
+const priceHistoryEntrySchema = new mongoose.Schema(
+  {
+    _id: false,
+    id: { type: String, required: true },
+    price: { type: Number, required: true, min: 0 },
+    effectiveFrom: { type: String, required: true },
+    effectiveTo: { type: String, default: null },
+    note: { type: String, default: '' },
+  },
+  { versionKey: false }
+);
+
 const uniformTypeSchema = new mongoose.Schema(
   {
     id: { type: String, required: true, unique: true, index: true },
@@ -114,6 +126,7 @@ const uniformTypeSchema = new mongoose.Schema(
     name: { type: String, required: true, trim: true },
     code: { type: String, required: true, trim: true, uppercase: true },
     purchasePrice: { type: Number, default: 0, min: 0 },
+    priceHistory: { type: [priceHistoryEntrySchema], default: [] },
     minStock: { type: Number, default: 10, min: 0 },
     unit: { type: String, default: 'Pcs' },
     description: { type: String, default: '' },
@@ -179,6 +192,8 @@ const manualStockEditSchema = new mongoose.Schema(
     newAvailable: { type: Number, required: true },
     previousMinStock: { type: Number, required: true },
     newMinStock: { type: Number, required: true },
+    date: { type: String, default: '' },
+    remarks: { type: String, default: '' },
     editedBy: { type: String, required: true },
     editedAt: { type: String, required: true },
   },
@@ -209,7 +224,7 @@ const issueSchema = new mongoose.Schema(
       default: 'Pending ID',
       index: true,
     },
-    employeeName: { type: String, required: true, trim: true, index: true },
+    employeeName: { type: String, default: '', trim: true, index: true },
     categoryId: { type: String, required: true, index: true },
     issueDate: { type: String, required: true, index: true },
     issuedBy: { type: String, default: 'Store Operator' },

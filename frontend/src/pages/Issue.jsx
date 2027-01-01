@@ -227,10 +227,6 @@ export function IssuePage() {
     e.preventDefault();
     setFormError('');
 
-    if (!employeeName.trim()) {
-      setFormError('Name is mandatory.');
-      return;
-    }
     if (!effectiveCategoryId) {
       setFormError('Please select a category.');
       return;
@@ -341,8 +337,8 @@ export function IssuePage() {
       if (!q) return true;
       const catName = (categoryMap[iss.categoryId]?.name || '').toLowerCase();
       return (
-        iss.employeeName.toLowerCase().includes(q) ||
-        iss.refNo.toLowerCase().includes(q) ||
+        (iss.employeeName || '').toLowerCase().includes(q) ||
+        (iss.refNo || '').toLowerCase().includes(q) ||
         catName.includes(q)
       );
     });
@@ -360,9 +356,9 @@ export function IssuePage() {
         (uniformMap[it.uniformTypeId]?.name || '').toLowerCase().includes(q)
       );
       return (
-        iss.refNo.toLowerCase().includes(q) ||
+        (iss.refNo || '').toLowerCase().includes(q) ||
         (iss.employeeId || '').toLowerCase().includes(q) ||
-        iss.employeeName.toLowerCase().includes(q) ||
+        (iss.employeeName || '').toLowerCase().includes(q) ||
         catName.includes(q) ||
         itemMatch
       );
@@ -455,13 +451,13 @@ export function IssuePage() {
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
               <div>
                 <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-                  Full Name <span className="text-rose-500">*</span>
+                  Full Name <span className="text-slate-400 font-normal">(Optional)</span>
                 </label>
                 <input
                   type="text"
                   value={employeeName}
                   onChange={(e) => setEmployeeName(e.target.value)}
-                  placeholder="Enter full name"
+                  placeholder="Enter full name (optional)"
                   className="input-base"
                 />
               </div>
@@ -903,7 +899,7 @@ export function IssuePage() {
                         {(page - 1) * pageSize + idx + 1}
                       </td>
                       <td className="px-4 py-3">
-                        <div className="font-semibold text-slate-900 dark:text-white">{iss.employeeName}</div>
+                        <div className="font-semibold text-slate-900 dark:text-white">{iss.employeeName || '—'}</div>
                         <div className="text-[10px] text-slate-400">{iss.refNo}</div>
                       </td>
                       <td className="px-4 py-3">
@@ -981,7 +977,7 @@ export function IssuePage() {
                           {iss.refNo}
                         </td>
                         <td className="px-4 py-3 whitespace-nowrap">
-                          <div className="font-semibold text-slate-900 dark:text-white">{iss.employeeName}</div>
+                          <div className="font-semibold text-slate-900 dark:text-white">{iss.employeeName || '—'}</div>
                           <div className="text-[10px] text-slate-400">{iss.employeeId || '—'}</div>
                         </td>
                         <td className="px-4 py-3 text-center">

@@ -35,6 +35,8 @@ export function AppProvider({ children }) {
   const hydratedFromApiRef = useRef(false);
   const skipNextSyncRef = useRef(false);
   const syncTimerRef = useRef(null);
+  const syncInFlightRef = useRef(false);
+  const syncQueuedRef = useRef(false);
   const latestStateRef = useRef(state);
   const pendingDeletesRef = useRef({});
   const syncErrorToastShownRef = useRef(false);
@@ -79,9 +81,14 @@ export function AppProvider({ children }) {
     return false;
   }, [installPromptEvent]);
 
-  // Safe non-destructive sync helper (pushes only upserts + explicit deletedIds)
+  // Safe non-destructive sync helper with in-flight mutex (prevents overlapping PUT storms)
   const pushSyncToBackend = useCallback(async (snapshot) => {
     if (!IS_API_CONFIGURED) return false;
+    if (syncInFlightRef.current) {
+      syncQueuedRef.current = true;
+      return false;
+    }
+    syncInFlightRef.current = true;
     const deletesSnapshot = { ...pendingDeletesRef.current };
     setSyncStatus('syncing');
     try {
@@ -111,11 +118,19 @@ export function AppProvider({ children }) {
           {
             id: generateId('toast'),
             type: 'error',
-            message: `Database sync failed (${msg}). Changes are saved locally on this device — retry when server is online.`,
+            message: `Database sync failed (${msg}). Changes are saved locally — auto-retrying when server responds.`,
           },
         ]);
       }
       return false;
+    } finally {
+      syncInFlightRef.current = false;
+      if (syncQueuedRef.current) {
+        syncQueuedRef.current = false;
+        setTimeout(() => {
+          pushSyncToBackend(latestStateRef.current);
+        }, 600);
+      }
     }
   }, []);
 
@@ -170,7 +185,7 @@ export function AppProvider({ children }) {
     hydrateFromBackend();
   }, [hydrateFromBackend]);
 
-  // Persist to localStorage immediately & sync to MongoDB cleanly when hydrated
+  // Persist to localStorage immediately & sync to MongoDB with safe 1.2s debounce
   useEffect(() => {
     saveState(state);
     if (!IS_API_CONFIGURED || !hydratedFromApiRef.current) return;
@@ -181,11 +196,38 @@ export function AppProvider({ children }) {
     if (syncTimerRef.current) clearTimeout(syncTimerRef.current);
     syncTimerRef.current = setTimeout(() => {
       pushSyncToBackend(state);
-    }, 300);
+    }, 1200);
     return () => {
       if (syncTimerRef.current) clearTimeout(syncTimerRef.current);
     };
   }, [state, pushSyncToBackend]);
+
+  // Auto-reconnect when browser comes back online & keep Render/Atlas warm every 4 minutes
+  useEffect(() => {
+    if (!IS_API_CONFIGURED) return;
+    const onOnline = () => {
+      retrySync();
+    };
+    window.addEventListener('online', onOnline);
+    const keepAlive = setInterval(() => {
+      if (document.hidden) return;
+      apiService
+        .health()
+        .then((res) => {
+          if (res?.database?.connected) {
+            setDbStatus('connected');
+            setSyncStatus((prev) => (prev === 'offline' || prev === 'error' ? 'synced' : prev));
+          }
+        })
+        .catch(() => {
+          // silently ignore background keep-alive failures
+        });
+    }, 4 * 60 * 1000);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      clearInterval(keepAlive);
+    };
+  }, [retrySync]);
 
   // Apply dynamic theme colors, dark mode, site name, favicon, app icon & PWA manifest globally
   useEffect(() => {
@@ -446,15 +488,10 @@ export function AppProvider({ children }) {
 
   // ---------------- ISSUE MODULE ----------------
   const createIssue = useCallback(
-    ({ employeeId = '', employeeName, categoryId, issueDate, remarks = '', items = [] }) => {
+    ({ employeeId = '', employeeName = '', categoryId, issueDate, remarks = '', items = [] }) => {
       const cleanName = (employeeName || '').trim();
       const cleanId = (employeeId || '').trim();
 
-      if (!cleanName) {
-        const errorMsg = 'Name is mandatory.';
-        notify(errorMsg, 'error');
-        return { ok: false, error: errorMsg };
-      }
       if (!items.length) {
         const errorMsg = 'Select at least one uniform item to issue.';
         notify(errorMsg, 'error');
@@ -515,7 +552,7 @@ export function AppProvider({ children }) {
           prev,
           'Uniform Issued',
           'Issue',
-          `Issued ${totalQty} pcs${specialCount ? ` (incl. ${specialCount} special)` : ''} (${refNo}) to ${cleanName}${cleanId ? ` (${cleanId})` : ' — Pending ID'} — ${catName}`
+          `Issued ${totalQty} pcs${specialCount ? ` (incl. ${specialCount} special)` : ''} (${refNo}) to ${cleanName || 'Unnamed'}${cleanId ? ` (${cleanId})` : ' — Pending ID'} — ${catName}`
         ),
       }));
 

@@ -21,6 +21,7 @@ export const config = {
 };
 
 let connectionListenersAttached = false;
+let reconnectTimer = null;
 
 export async function connectDatabase() {
   if (!config.mongoUri) {
@@ -29,24 +30,54 @@ export async function connectDatabase() {
 
   if (!connectionListenersAttached) {
     mongoose.connection.on('connected', () => {
+      if (reconnectTimer) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
       console.log(`[DB] MongoDB connected: ${mongoose.connection.host}/${mongoose.connection.name}`);
+    });
+    mongoose.connection.on('reconnected', () => {
+      console.log('[DB] MongoDB reconnected automatically');
     });
     mongoose.connection.on('error', (err) => {
       console.error('[DB] MongoDB error:', err.message);
     });
     mongoose.connection.on('disconnected', () => {
-      console.warn('[DB] MongoDB disconnected');
+      console.warn('[DB] MongoDB disconnected — scheduling reconnect attempt...');
+      if (!reconnectTimer && mongoose.connection.readyState === 0) {
+        reconnectTimer = setTimeout(() => {
+          reconnectTimer = null;
+          if (mongoose.connection.readyState === 0) {
+            mongoose
+              .connect(config.mongoUri, getConnectOptions())
+              .catch((e) => console.error('[DB] Reconnect attempt failed:', e.message));
+          }
+        }, 5000);
+      }
     });
     connectionListenersAttached = true;
   }
 
   mongoose.set('strictQuery', true);
 
-  await mongoose.connect(config.mongoUri, {
-    serverSelectionTimeoutMS: 8000,
-  });
+  await mongoose.connect(config.mongoUri, getConnectOptions());
 
   return mongoose.connection;
+}
+
+function getConnectOptions() {
+  return {
+    serverSelectionTimeoutMS: 20000,
+    socketTimeoutMS: 45000,
+    connectTimeoutMS: 20000,
+    heartbeatFrequencyMS: 10000,
+    maxPoolSize: 10,
+    minPoolSize: 1,
+    maxIdleTimeMS: 60000,
+    retryWrites: true,
+    retryReads: true,
+    family: 4,
+  };
 }
 
 export function getDbStatus() {

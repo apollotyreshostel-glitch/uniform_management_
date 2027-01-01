@@ -15,7 +15,8 @@ import { usePermissions } from '../hooks/usePermissions';
 import { Badge, Pagination, EmptyState } from '../components/ui/Primitives';
 import { AccessDenied } from '../components/ui/Feedback';
 import { exportReportToExcel } from '../services/excelService';
-import { formatDate, isDateInRange } from '../utils/formatters';
+import { formatDate, formatCurrency, isDateInRange } from '../utils/formatters';
+import { getUniformPriceOnDate } from '../utils/inventory';
 
 const TABS = [
   { id: 'consolidated', label: 'Issued List (Consolidated)', icon: ListChecks },
@@ -78,7 +79,7 @@ export function ReportsPage() {
         return {
           id: iss.id,
           date: iss.issueDate,
-          name: iss.employeeName,
+          name: iss.employeeName || '—',
           empId: (iss.employeeId || '').trim(), // blank string if Pending ID
           categoryName: categoryMap[iss.categoryId]?.name || '—',
           uniformTypes: typesList.join(', '),
@@ -115,7 +116,7 @@ export function ReportsPage() {
         const sizesList = iss.items.map((it) => sizeMap[it.sizeId]?.label || '—');
         return {
           id: iss.id,
-          name: iss.employeeName,
+          name: iss.employeeName || '—',
           empId: (iss.employeeId || '').trim(), // blank if Pending ID; latest assigned ID if updated
           categoryName: categoryMap[iss.categoryId]?.name || '—',
           uniformTypes: typesList.join(', '),
@@ -140,16 +141,20 @@ export function ReportsPage() {
       iss.items.forEach((item) => {
         if (uniformFilter !== 'All' && item.uniformTypeId !== uniformFilter) return;
         const uType = uniformMap[item.uniformTypeId];
+        const unitPrice = getUniformPriceOnDate(uType, iss.issueDate);
+        const qty = Number(item.quantity) || 0;
         const row = {
           id: `${iss.id}_${item.uniformTypeId}_${item.sizeId}_${rows.length}`,
           refNo: iss.refNo,
           employeeId: (iss.employeeId || '').trim(),
-          employeeName: iss.employeeName,
+          employeeName: iss.employeeName || '—',
           categoryName: categoryMap[iss.categoryId]?.name || '—',
           commonItemName: commonItemMap[item.commonItemId || uType?.commonItemId]?.name || '—',
           uniformName: `${uType?.name || '—'}${item.isSpecial ? ' (Special)' : ''}`,
           sizeLabel: sizeMap[item.sizeId]?.label || '—',
-          quantity: Number(item.quantity) || 0,
+          quantity: qty,
+          unitPrice,
+          totalValue: qty * unitPrice,
           issueDate: iss.issueDate,
           issuedBy: iss.issuedBy,
         };
@@ -192,13 +197,17 @@ export function ReportsPage() {
       .filter((a) => uniformFilter === 'All' || a.uniformTypeId === uniformFilter)
       .map((a) => {
         const uType = uniformMap[a.uniformTypeId];
+        const unitPrice = getUniformPriceOnDate(uType, a.date);
+        const qty = Number(a.quantity) || 0;
         return {
           id: a.id,
           refNo: a.refNo,
           commonItemName: commonItemMap[a.commonItemId || uType?.commonItemId]?.name || '—',
           uniformName: uType?.name || '—',
           sizeLabel: sizeMap[a.sizeId]?.label || '—',
-          quantity: Number(a.quantity) || 0,
+          quantity: qty,
+          unitPrice,
+          totalValue: qty * unitPrice,
           date: a.date,
           receivedBy: a.receivedBy || '—',
           remarks: a.remarks || '—',
@@ -296,11 +305,17 @@ export function ReportsPage() {
             { header: 'Uniform Type', key: 'uniformName', width: 24 },
             { header: 'Size', key: 'sizeLabel', align: 'center', width: 11 },
             { header: 'Quantity', key: 'quantity', align: 'right', width: 11, numFmt: '#,##0' },
+            { header: 'Unit Price (Date)', key: 'unitPrice', align: 'right', width: 15, numFmt: '#,##0.00' },
+            { header: 'Total Value', key: 'totalValue', align: 'right', width: 15, numFmt: '#,##0.00' },
             { header: 'Issue Date', key: 'issueDate', width: 14 },
             { header: 'Issued By', key: 'issuedBy', width: 18 },
           ],
           rows: currentRows,
-          totalsRow: { sno: 'TOTAL', quantity: currentRows.reduce((s, r) => s + r.quantity, 0) },
+          totalsRow: {
+            sno: 'TOTAL',
+            quantity: currentRows.reduce((s, r) => s + r.quantity, 0),
+            totalValue: currentRows.reduce((s, r) => s + (r.totalValue || 0), 0),
+          },
         });
       } else if (activeTab === 'stock') {
         await exportReportToExcel({
@@ -343,12 +358,18 @@ export function ReportsPage() {
             { header: 'Uniform Type', key: 'uniformName', width: 24 },
             { header: 'Size', key: 'sizeLabel', align: 'center', width: 11 },
             { header: 'Quantity', key: 'quantity', align: 'right', width: 12, numFmt: '#,##0' },
+            { header: 'Unit Price (Date)', key: 'unitPrice', align: 'right', width: 15, numFmt: '#,##0.00' },
+            { header: 'Total Value', key: 'totalValue', align: 'right', width: 15, numFmt: '#,##0.00' },
             { header: 'Arrival Date', key: 'date', width: 14 },
             { header: 'Received By', key: 'receivedBy', width: 18 },
             { header: 'Remarks', key: 'remarks', width: 28 },
           ],
           rows: currentRows,
-          totalsRow: { sno: 'TOTAL', quantity: currentRows.reduce((s, r) => s + r.quantity, 0) },
+          totalsRow: {
+            sno: 'TOTAL',
+            quantity: currentRows.reduce((s, r) => s + r.quantity, 0),
+            totalValue: currentRows.reduce((s, r) => s + (r.totalValue || 0), 0),
+          },
         });
       }
       notify('Filtered report exported to Excel');
@@ -566,6 +587,8 @@ export function ReportsPage() {
                   <th className="px-4 py-3 text-left">Uniform Type</th>
                   <th className="px-4 py-3 text-center">Size</th>
                   <th className="px-4 py-3 text-right">Qty</th>
+                  <th className="px-4 py-3 text-right">Unit Price</th>
+                  <th className="px-4 py-3 text-right">Value</th>
                   <th className="px-4 py-3 text-left">Date</th>
                   <th className="px-4 py-3 text-left">Issued By</th>
                 </tr>
@@ -583,12 +606,14 @@ export function ReportsPage() {
                       <td className="px-4 py-3">{r.uniformName}</td>
                       <td className="px-4 py-3 text-center"><Badge>{r.sizeLabel}</Badge></td>
                       <td className="px-4 py-3 text-right font-bold">{r.quantity}</td>
+                      <td className="px-4 py-3 text-right text-slate-500 tabular-nums">{formatCurrency(r.unitPrice, state.settings.currencySymbol || '₹')}</td>
+                      <td className="px-4 py-3 text-right font-semibold text-brand-700 dark:text-brand-300 tabular-nums">{formatCurrency(r.totalValue, state.settings.currencySymbol || '₹')}</td>
                       <td className="px-4 py-3 whitespace-nowrap text-slate-500">{formatDate(r.issueDate)}</td>
                       <td className="px-4 py-3 whitespace-nowrap text-slate-500">{r.issuedBy}</td>
                     </tr>
                   ))
                 ) : (
-                  <tr><td colSpan={11}><EmptyState icon={FileSpreadsheet} title="No matching issue records" description="Adjust filters to view issue report rows." /></td></tr>
+                  <tr><td colSpan={13}><EmptyState icon={FileSpreadsheet} title="No matching issue records" description="Adjust filters to view issue report rows." /></td></tr>
                 )}
               </tbody>
             </table>
@@ -645,6 +670,8 @@ export function ReportsPage() {
                   <th className="px-4 py-3 text-left">Uniform Type</th>
                   <th className="px-4 py-3 text-center">Size</th>
                   <th className="px-4 py-3 text-right">Quantity</th>
+                  <th className="px-4 py-3 text-right">Unit Price</th>
+                  <th className="px-4 py-3 text-right">Value</th>
                   <th className="px-4 py-3 text-left">Arrival Date</th>
                   <th className="px-4 py-3 text-left">Received By</th>
                   <th className="px-4 py-3 text-left">Remarks</th>
@@ -660,13 +687,15 @@ export function ReportsPage() {
                       <td className="px-4 py-3 font-medium text-slate-900 dark:text-white">{r.uniformName}</td>
                       <td className="px-4 py-3 text-center"><Badge>{r.sizeLabel}</Badge></td>
                       <td className="px-4 py-3 text-right font-bold">{r.quantity}</td>
+                      <td className="px-4 py-3 text-right text-slate-500 tabular-nums">{formatCurrency(r.unitPrice, state.settings.currencySymbol || '₹')}</td>
+                      <td className="px-4 py-3 text-right font-semibold text-emerald-700 dark:text-emerald-400 tabular-nums">{formatCurrency(r.totalValue, state.settings.currencySymbol || '₹')}</td>
                       <td className="px-4 py-3 whitespace-nowrap text-slate-500">{formatDate(r.date)}</td>
                       <td className="px-4 py-3 whitespace-nowrap text-slate-600 dark:text-slate-300">{r.receivedBy}</td>
                       <td className="px-4 py-3 text-slate-500 max-w-xs truncate">{r.remarks}</td>
                     </tr>
                   ))
                 ) : (
-                  <tr><td colSpan={9}><EmptyState icon={Truck} title="No matching stock arrivals" description="Adjust filters to view arrived stock rows." /></td></tr>
+                  <tr><td colSpan={11}><EmptyState icon={Truck} title="No matching stock arrivals" description="Adjust filters to view arrived stock rows." /></td></tr>
                 )}
               </tbody>
             </table>

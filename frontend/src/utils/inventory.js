@@ -152,6 +152,122 @@ export function getAvailableStockForSku(ledgerMap, uniformTypeId, sizeId) {
   return rec ? rec.availableStock : 0;
 }
 
+/* ---------------- DATE-RANGE PRICE HISTORY HELPERS ---------------- */
+function subtractOneDayISO(isoDate) {
+  const m = String(isoDate || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return isoDate;
+  const dt = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]) - 1));
+  return dt.toISOString().slice(0, 10);
+}
+
+function getTodayDateISO() {
+  const d = new Date();
+  const tzOffset = d.getTimezoneOffset() * 60000;
+  return new Date(d.getTime() - tzOffset).toISOString().slice(0, 10);
+}
+
+export function sortPriceHistory(entries = []) {
+  return [...entries].sort((a, b) =>
+    String(a.effectiveFrom || '').localeCompare(String(b.effectiveFrom || ''))
+  );
+}
+
+export function getCurrentUniformPrice(uniformType, todayStr = getTodayDateISO()) {
+  if (!uniformType) return 0;
+  const hist = Array.isArray(uniformType.priceHistory) ? uniformType.priceHistory : [];
+  if (!hist.length) return Number(uniformType.purchasePrice) || 0;
+
+  // Prefer the rule active today, else the latest open-ended rule, else the latest rule overall
+  const coveringToday = hist
+    .filter((r) => {
+      const from = String(r.effectiveFrom || '').slice(0, 10);
+      const to = r.effectiveTo ? String(r.effectiveTo).slice(0, 10) : null;
+      return from <= todayStr && (!to || todayStr <= to);
+    })
+    .sort((a, b) => String(b.effectiveFrom || '').localeCompare(String(a.effectiveFrom || '')));
+  if (coveringToday.length > 0) return Number(coveringToday[0].price) || 0;
+
+  const openEnded = hist
+    .filter((r) => !r.effectiveTo)
+    .sort((a, b) => String(b.effectiveFrom || '').localeCompare(String(a.effectiveFrom || '')));
+  if (openEnded.length > 0) return Number(openEnded[0].price) || 0;
+
+  const sorted = sortPriceHistory(hist);
+  return Number(sorted[sorted.length - 1]?.price ?? uniformType.purchasePrice ?? 0);
+}
+
+/**
+ * Returns the unit price valid for a Uniform Type on a specific date (YYYY-MM-DD).
+ * - Matches entries where effectiveFrom <= dateStr && (!effectiveTo || dateStr <= effectiveTo)
+ * - If multiple overlap, picks the one with the latest effectiveFrom
+ * - Never changes old reports when a new future price rule is added!
+ */
+export function getUniformPriceOnDate(uniformType, dateStr) {
+  if (!uniformType) return 0;
+  const hist = Array.isArray(uniformType.priceHistory) ? uniformType.priceHistory : [];
+  if (!hist.length) return Number(uniformType.purchasePrice) || 0;
+
+  const target = String(dateStr || '').slice(0, 10);
+  if (!target) return getCurrentUniformPrice(uniformType);
+
+  const matches = hist
+    .filter((r) => {
+      const from = String(r.effectiveFrom || '').slice(0, 10);
+      const to = r.effectiveTo ? String(r.effectiveTo).slice(0, 10) : null;
+      return from <= target && (!to || target <= to);
+    })
+    .sort((a, b) => String(b.effectiveFrom || '').localeCompare(String(a.effectiveFrom || '')));
+
+  if (matches.length > 0) return Number(matches[0].price) || 0;
+
+  // Fallback for dates earlier than the very first rule
+  const sorted = sortPriceHistory(hist);
+  const earliest = sorted[0];
+  if (earliest && target < String(earliest.effectiveFrom || '').slice(0, 10)) {
+    return Number(earliest.price) || 0;
+  }
+
+  // Fallback to the latest rule prior to target date
+  const prior = sorted.filter((r) => String(r.effectiveFrom || '').slice(0, 10) <= target);
+  if (prior.length > 0) return Number(prior[prior.length - 1].price) || 0;
+
+  return Number(uniformType.purchasePrice) || 0;
+}
+
+/**
+ * Adds a new price rule and automatically closes any earlier open-ended rule
+ * on the day before the new rule's effectiveFrom date.
+ */
+export function upsertPriceHistoryRule(existingHistory = [], newRule) {
+  const cleanFrom = String(newRule.effectiveFrom || '').slice(0, 10);
+  const cleanTo = newRule.effectiveTo ? String(newRule.effectiveTo).slice(0, 10) : null;
+  const cleanPrice = Math.max(0, Number(newRule.price) || 0);
+  const ruleId = newRule.id || `ph_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+
+  let list = existingHistory.filter((r) => r.id !== ruleId).map((r) => ({ ...r }));
+
+  // Auto-close any open-ended rule starting strictly before this new rule
+  if (!cleanTo) {
+    const closeDate = subtractOneDayISO(cleanFrom);
+    list = list.map((r) => {
+      if (!r.effectiveTo && String(r.effectiveFrom || '').slice(0, 10) < cleanFrom) {
+        return { ...r, effectiveTo: closeDate };
+      }
+      return r;
+    });
+  }
+
+  list.push({
+    id: ruleId,
+    price: cleanPrice,
+    effectiveFrom: cleanFrom,
+    effectiveTo: cleanTo,
+    note: String(newRule.note || '').trim(),
+  });
+
+  return sortPriceHistory(list);
+}
+
 export const MODULE_KEYS = [
   { id: 'dashboard', label: 'Dashboard' },
   { id: 'uniformDashboard', label: 'Uniform Dashboard' },

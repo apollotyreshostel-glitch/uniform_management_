@@ -170,7 +170,7 @@ export function IssueImportModal({ open, onClose }) {
                 className="px-2.5 py-1 rounded-lg font-semibold bg-white dark:bg-[#161326] text-slate-700 dark:text-slate-200 border border-brand-200/70 dark:border-[#322c4a]"
               >
                 {i + 1}. {h}
-                {h === 'ID' || h === 'Date' ? (
+                {h === 'ID' || h === 'Date' || h === 'Name' ? (
                   <span className="ml-1 font-normal text-slate-400">(Optional)</span>
                 ) : (
                   <span className="ml-0.5 text-rose-500">*</span>
@@ -376,7 +376,7 @@ export function IssueImportModal({ open, onClose }) {
                     >
                       <div className="flex flex-wrap items-center gap-2 text-xs">
                         <strong className="text-slate-900 dark:text-white">
-                          {group.employeeName}
+                          {group.employeeName || 'Unnamed'}
                         </strong>
                         <span className="text-slate-400">–</span>
                         {group.employeeId ? (

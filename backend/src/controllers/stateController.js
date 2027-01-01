@@ -186,6 +186,7 @@ export async function syncFullState(req, res, next) {
       dashboard: { ...full },
       uniformDashboard: { ...full },
       issue: { ...full },
+      traineeHistory: { ...full },
       reports: { ...full },
       stock: { ...full },
       plans: { ...full },
@@ -205,12 +206,17 @@ export async function syncFullState(req, res, next) {
       })
     );
 
-    const tasks = [
+    // Run sync operations in controlled batches to prevent Atlas M0 connection saturation
+    const batch1 = [
       safeUpsertByKey(Role, safeRoles, 'id', safeDeletedRoles),
       safeUpsertByKey(User, userDocs, 'id', safeDeletedUsers),
       safeUpsertByKey(Category, payload.categories || [], 'id', deletedIds.categories || []),
       safeUpsertByKey(Size, payload.sizes || [], 'id', deletedIds.sizes || []),
       safeUpsertByKey(CommonItem, payload.commonItems || [], 'id', deletedIds.commonItems || []),
+    ];
+    await Promise.all(batch1);
+
+    const batch2 = [
       safeUpsertByKey(UniformType, payload.uniformTypes || [], 'id', deletedIds.uniformTypes || []),
       safeUpsertByKey(
         CategoryUniformMap,
@@ -221,6 +227,10 @@ export async function syncFullState(req, res, next) {
       safeUpsertStockOpenings(payload.stockOpening || []),
       safeUpsertByKey(StockArrival, payload.stockArrivals || [], 'id', deletedIds.stockArrivals || []),
       safeUpsertByKey(ManualStockEdit, payload.manualStockEdits || [], 'id', []),
+    ];
+    await Promise.all(batch2);
+
+    const batch3 = [
       safeUpsertByKey(Issue, payload.issues || [], 'id', deletedIds.issues || []),
       safeUpsertByKey(PlanningScenario, payload.planningScenarios || [], 'id', deletedIds.planningScenarios || []),
       safeUpsertByKey(Note, payload.notes || [], 'id', deletedIds.notes || []),
@@ -233,7 +243,7 @@ export async function syncFullState(req, res, next) {
         ...payload.settings,
         activeUserId: payload.activeUserId || 'usr_superadmin',
       };
-      tasks.push(
+      batch3.push(
         AppSetting.findOneAndUpdate(
           { key: 'default' },
           { $set: settingsUpdate },
@@ -242,7 +252,7 @@ export async function syncFullState(req, res, next) {
       );
     }
 
-    await Promise.all(tasks);
+    await Promise.all(batch3);
 
     return res.json({ status: 'ok', syncedAt: new Date().toISOString() });
   } catch (err) {

@@ -37,12 +37,13 @@ import { usePermissions } from '../hooks/usePermissions';
 import { KpiCard, Badge } from '../components/ui/Primitives';
 import { AccessDenied } from '../components/ui/Feedback';
 import { exportDashboardToPPT } from '../services/pptService';
-import { normalizeCategoryAssignments } from '../utils/inventory';
+import { normalizeCategoryAssignments, getUniformPriceOnDate } from '../utils/inventory';
 import {
   formatCurrency,
   formatNumber,
   formatDate,
   formatDateTime,
+  todayISO,
   getFinancialYearOptions,
   getFYDateRange,
   isDateInRange,
@@ -177,8 +178,12 @@ export function DashboardPage() {
         (!categoryAllowedUniformIds || categoryAllowedUniformIds.has(u.id)) &&
         (uniformFilter === 'All' || u.id === uniformFilter)
     );
+    const effectiveValuationDate = dateTo || todayISO();
     const totalAvailableStock = filteredLedger.reduce((s, r) => s + r.availableStock, 0);
-    const totalStockValue = filteredLedger.reduce((s, r) => s + r.stockValue, 0);
+    const totalStockValue = filteredLedger.reduce((s, r) => {
+      const unitP = getUniformPriceOnDate(uniformMap[r.uniformTypeId], effectiveValuationDate);
+      return s + r.availableStock * unitP;
+    }, 0);
     const totalIssued = filteredIssueLines.reduce((s, l) => s + Number(l.quantity || 0), 0);
     const totalArrived = filteredArrivals.reduce((s, a) => s + Number(a.quantity || 0), 0);
     const lowStockRows = filteredLedger.filter((r) => r.isLowStock);
@@ -207,6 +212,8 @@ export function DashboardPage() {
     filteredArrivals,
     categoryFilter,
     uniformFilter,
+    dateTo,
+    uniformMap,
   ]);
 
   const categoryStockData = useMemo(() => {
@@ -270,22 +277,24 @@ export function DashboardPage() {
   }, [filteredLedger]);
 
   const valuationRows = useMemo(() => {
+    const effectiveDate = dateTo || todayISO();
     const map = new Map();
     filteredLedger.forEach((r) => {
+      const unitP = getUniformPriceOnDate(uniformMap[r.uniformTypeId], effectiveDate);
       if (!map.has(r.uniformTypeId)) {
         map.set(r.uniformTypeId, {
           name: r.uniformTypeName,
-          unitPrice: r.unitPrice,
+          unitPrice: unitP,
           available: 0,
           value: 0,
         });
       }
       const entry = map.get(r.uniformTypeId);
       entry.available += r.availableStock;
-      entry.value += r.stockValue;
+      entry.value += r.availableStock * unitP;
     });
     return Array.from(map.values()).sort((a, b) => b.value - a.value);
-  }, [filteredLedger]);
+  }, [filteredLedger, uniformMap, dateTo]);
 
   const recentIssues = useMemo(() => {
     return state.issues
